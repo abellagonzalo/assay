@@ -1,0 +1,29 @@
+# assay
+
+A deterministic engine for multi-surface QA flows: an LLM authors a flow, the engine runs it against a chosen environment and produces evidence and a verdict.
+
+## Language
+
+**Flow**:
+One executable QA scenario, written in Starlark, that exercises the system under test across one or more surfaces and ends in a verdict.
+_Avoid_: Test script, test case, scenario file
+
+**Surface**:
+A named, typed channel through which a flow touches the system (terminal, HTTP, SQL), declared logically by the flow and bound concretely by the environment.
+_Avoid_: Driver, adapter, target
+
+**Environment**:
+A named profile (e.g. local, staging) that binds every logical surface name to a concrete endpoint and its credentials.
+_Avoid_: Profile, stage, target
+
+**Helper**:
+A reviewed, reusable Starlark function in `.assay/helpers/` that performs setup or teardown outside the system under test (e.g. creating a staging customer).
+_Avoid_: Fixture, util, library
+
+**Author**:
+Whoever writes a flow — by design an LLM agent, sometimes a human.
+_Avoid_: Generator, writer
+
+**Run**:
+One execution of one or more flows against one environment, producing evidence and verdicts.
+_Avoid_: Session, job, execution
