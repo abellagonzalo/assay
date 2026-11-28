@@ -68,6 +68,10 @@ _Avoid_: Retry, re-execution
 A run made with an earlier run's identity, so that names and random choices come out the same, to reproduce what happened.
 _Avoid_: Rerun, retry, repeat
 
+**Phase**:
+One of a flow's two top-level functions, `setup` and `verify`, each with its own verdict semantics: a failure in setup gives `error`, a failure in verify gives `fail`.
+_Avoid_: Stage, section, step
+
 **Setup**:
 The optional first phase of a flow that prepares data outside the system under test, usually through helpers; a flow that breaks here could not be judged.
 _Avoid_: Fixture, precondition, arrange
