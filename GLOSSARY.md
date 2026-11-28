@@ -20,6 +20,10 @@ _Avoid_: Profile, stage, target
 How one environment reaches one surface: the concrete endpoint, credentials and connection settings behind a logical surface name.
 _Avoid_: Connection, target, endpoint config
 
+**Secret**:
+A named sensitive value, such as a password or token, that the engine resolves at run time from outside the repo and keeps out of all evidence.
+_Avoid_: Credential, password, sensitive var
+
 **Pre-flight**:
 The checks a run makes before any flow starts (configuration, bindings, flow sources, reachability), reporting every problem at once; if it fails, no flow runs.
 _Avoid_: Validation, dry run, health check
