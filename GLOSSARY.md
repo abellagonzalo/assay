@@ -88,6 +88,10 @@ _Avoid_: Teardown, finally, after-hook
 Something a run surfaces for a human to act on that is not a verdict, such as a cleanup that failed and may have left data behind.
 _Avoid_: Warning, issue, note
 
+**Leftover**:
+Data a flow created in an environment that a failed, unrun or interrupted cleanup may have left behind.
+_Avoid_: Orphan, residue, garbage
+
 **Evidence**:
 The engine's own complete record of a run, from which every report is rendered; authors cite it, they never write it.
 _Avoid_: Log, trace, output
