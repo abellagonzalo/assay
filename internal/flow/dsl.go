@@ -5,7 +5,9 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
+	starlarktime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 	"go.starlark.net/syntax"
@@ -49,7 +51,9 @@ func (c *ctxValue) Type() string          { return "ctx" }
 func (c *ctxValue) Freeze()               {}
 func (c *ctxValue) Truth() starlark.Bool  { return starlark.True }
 func (c *ctxValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ctx") }
-func (c *ctxValue) AttrNames() []string   { return []string{"log", "step"} }
+func (c *ctxValue) AttrNames() []string {
+	return []string{"log", "now", "random", "run_id", "step", "uid"}
+}
 
 func (c *ctxValue) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -57,6 +61,14 @@ func (c *ctxValue) Attr(name string) (starlark.Value, error) {
 		return starlark.NewBuiltin("ctx.step", c.step), nil
 	case "log":
 		return starlark.NewBuiltin("ctx.log", c.log), nil
+	case "run_id":
+		return starlark.String(c.st.identity.runID), nil
+	case "uid":
+		return starlark.NewBuiltin("ctx.uid", c.uid), nil
+	case "random":
+		return &randomValue{rng: c.st.identity.rng}, nil
+	case "now":
+		return starlark.NewBuiltin("ctx.now", c.now), nil
 	}
 	return nil, nil
 }
@@ -237,6 +249,8 @@ func toGo(v starlark.Value) any {
 			out[string(key)] = toGo(item[1])
 		}
 		return out
+	case starlarktime.Time:
+		return time.Time(v).Format(time.RFC3339Nano)
 	case *starlarkstruct.Struct:
 		out := make(map[string]any, len(v.AttrNames()))
 		for _, name := range v.AttrNames() {

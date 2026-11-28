@@ -194,9 +194,9 @@ func docstring(f *syntax.File) (string, bool) {
 // Run executes the flow, recording its phases, steps, calls and
 // expectations, and returns its verdict and, unless it passed, the reason
 // and the error kind. surfaces holds an opened surface for each name in
-// fl.Surfaces.
-func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, surfaces map[string]*Surface) (evidence.Verdict, string, evidence.ErrorKind) {
-	st := &state{ctx: ctx, rec: rec, file: fl.File}
+// fl.Surfaces. The flow's uids and random choices derive from runID.
+func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface) (evidence.Verdict, string, evidence.ErrorKind) {
+	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID)}
 	thread := &starlark.Thread{Name: fl.ID}
 	thread.SetMaxExecutionSteps(maxExecutionSteps)
 	thread.SetLocal(stateKey, st)
@@ -296,6 +296,8 @@ type state struct {
 	ctx  context.Context
 	rec  *record.Recorder
 	file string // the flow file, relative to the repo root
+	// identity mints the flow's uids and makes its random choices.
+	identity *identity
 	// inStep says a step is open; stepPos is where the latest titled step
 	// was opened.
 	inStep    bool

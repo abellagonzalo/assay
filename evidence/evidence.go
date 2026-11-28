@@ -40,6 +40,8 @@ const (
 	StepNotReached Type = "step_not_reached"
 	CallStarted    Type = "call_started"
 	CallFinished   Type = "call_finished"
+	UID            Type = "uid"
+	Clock          Type = "clock"
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -99,9 +101,25 @@ type RunFinishedData struct {
 	Outcome Outcome `json:"outcome"`
 }
 
-// FlowStartedData is the payload of a flow_started event.
+// FlowStartedData is the payload of a flow_started event. Seed is the
+// seed of the flow's ctx.random, derived from the run id and the flow id,
+// in hex.
 type FlowStartedData struct {
 	Description string `json:"description"`
+	Seed        string `json:"seed"`
+}
+
+// UIDData is the payload of a uid event: a name the flow minted with
+// ctx.uid, and the prefix it asked for.
+type UIDData struct {
+	UID    string `json:"uid"`
+	Prefix string `json:"prefix"`
+}
+
+// ClockData is the payload of a clock event: the wall-clock time ctx.now()
+// returned to the flow.
+type ClockData struct {
+	Time time.Time `json:"time"`
 }
 
 // FlowFinishedData is the payload of a flow_finished event. Reason explains
@@ -209,6 +227,10 @@ func newPayload(t Type) any {
 		return &CallStartedData{}
 	case CallFinished:
 		return &CallFinishedData{}
+	case UID:
+		return &UIDData{}
+	case Clock:
+		return &ClockData{}
 	}
 	return nil
 }

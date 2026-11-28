@@ -26,10 +26,10 @@ const (
 const usage = `usage: assay <command> [arguments]
 
 commands:
-  run [--env <env>] [flow...]
+  run [--env <env>] [--run-id <id>] [flow...]
                   run flows (all when none are given) against an environment
                   (default: $ASSAY_ENV, then defaults.environment) and record
-                  their evidence
+                  their evidence; --run-id replays an earlier run's identity
 `
 
 // Main runs the assay command line with os.Args and exits the process.
@@ -57,8 +57,9 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assay run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	env := fs.String("env", "", "the environment to run against (default: $ASSAY_ENV, then defaults.environment)")
+	runID := fs.String("run-id", "", "replay with this run's identity: the same uids and random choices (refused if the run exists)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay run [--env <env>] [flow...]\n")
+		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [flow...]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -81,9 +82,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	res, err := p.Run(context.Background(), assay.RunOptions{
 		Env:     *env,
 		Flows:   fs.Args(),
+		RunID:   *runID,
 		OnEvent: func(e evidence.Event) { live(stderr, e) },
 	})
-	if errors.Is(err, assay.ErrUnknownFlow) {
+	if errors.Is(err, assay.ErrUnknownFlow) || errors.Is(err, assay.ErrInvalidRunID) || errors.Is(err, assay.ErrRunExists) {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitUsage
 	}

@@ -187,3 +187,35 @@ func TestRunWithoutAnEnvironmentExitsThree(t *testing.T) {
 		t.Fatalf("exit %d, want 3 with a hint naming --env\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
 }
+
+func TestRunIDReplaysAndRefusesAnExistingRun(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":   "version: 1\n",
+		".assay/flows/ok.star": passing,
+	})
+	const id = "20260101-120000-ab12"
+
+	if r := assay(t, root, "run", "--run-id", id); r.code != 0 || !strings.Contains(r.stdout, "run "+id) {
+		t.Fatalf("exit %d, want 0 and run %s\nstdout: %s\nstderr: %s", r.code, id, r.stdout, r.stderr)
+	}
+	events := filepath.Join(root, ".assay", "runs", id, "events.jsonl")
+	before, err := os.ReadFile(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := assay(t, root, "run", "--run-id", id)
+	if r.code != 64 || !strings.Contains(r.stderr, id) {
+		t.Fatalf("exit %d, want 64 naming the run\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	if after, _ := os.ReadFile(events); string(after) != string(before) {
+		t.Error("the refused replay changed the existing run's evidence")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, ".assay", "runs")); len(entries) != 1 {
+		t.Errorf("runs/ holds %d entries, want 1", len(entries))
+	}
+
+	if r := assay(t, root, "run", "--run-id", "latest"); r.code != 64 {
+		t.Fatalf("malformed run id: exit %d, want 64\nstderr: %s", r.code, r.stderr)
+	}
+}

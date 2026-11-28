@@ -5,6 +5,7 @@ package assay
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -79,6 +81,21 @@ var ErrNoProject = errors.New("no " + DirName + " directory found")
 // ErrUnknownFlow is returned by Run when a requested flow does not exist.
 var ErrUnknownFlow = errors.New("unknown flow")
 
+// ErrInvalidRunID is returned by Run when RunOptions.RunID is not a run id.
+var ErrInvalidRunID = errors.New("invalid run id")
+
+// ErrRunExists is returned by Run when RunOptions.RunID names a run that is
+// already recorded; a replay never overwrites evidence.
+var ErrRunExists = errors.New("run already exists")
+
+// runIDPattern is the run id format, YYYYMMDD-HHMMSS-xxxx: the UTC start
+// time and 4 random base36 chars, so that run ids sort by time and are safe
+// inside names.
+var runIDPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-z]{4}$`)
+
+// runIDTime is the layout of the start time a run id begins with.
+const runIDTime = "20060102-150405"
+
 // Project is an assay project: a repo with a valid .assay/ directory.
 type Project struct {
 	root string // the directory that holds .assay/
@@ -118,6 +135,11 @@ type RunOptions struct {
 	// Flows are the ids of the flows to run, e.g. "orders/refund_paid".
 	// Empty means every flow.
 	Flows []string
+	// RunID, if set, replays an earlier run: the run takes this identity,
+	// so its flows mint the same uids and make the same random choices.
+	// Run refuses an id whose run directory already exists. Empty means a
+	// new identity.
+	RunID string
 	// OnEvent, if set, observes each event right after it is recorded.
 	OnEvent func(evidence.Event)
 }
@@ -145,9 +167,15 @@ type FlowVerdict struct {
 // Run runs the selected flows sequentially, each in isolation, against the
 // selected environment, and records the run's evidence. A flow that uses a
 // surface the environment does not bind is skipped. Run returns an error,
-// and runs nothing, if a flow does not exist or cannot be loaded, or if no
-// known environment is selected.
+// and runs nothing, if a flow does not exist or cannot be loaded, if no
+// known environment is selected, or if opts.RunID is invalid or already
+// recorded.
 func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
+	if opts.RunID != "" {
+		if err := p.checkReplay(opts.RunID); err != nil {
+			return nil, err
+		}
+	}
 	flows, err := p.load(opts.Flows)
 	if err != nil {
 		return nil, err
@@ -156,7 +184,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	runID, runDir, err := p.newRunDir()
+	runID, runDir, err := p.newRunDir(opts.RunID)
 	if err != nil {
 		return nil, err
 	}
@@ -179,12 +207,13 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	for _, f := range flows {
 		rec.Flow = f.ID
 		flowStart := time.Now()
-		rec.Emit(evidence.FlowStarted, &evidence.FlowStartedData{Description: f.Description})
+		seed := flow.Seed(runID, f.ID)
+		rec.Emit(evidence.FlowStarted, &evidence.FlowStartedData{Description: f.Description, Seed: hex.EncodeToString(seed[:])})
 		v := FlowVerdict{ID: f.ID}
 		if surfaces, blocked := opened.forFlow(f, env); blocked != nil {
 			v = *blocked
 		} else {
-			v.Verdict, v.Reason, v.Kind = f.Run(ctx, rec, surfaces)
+			v.Verdict, v.Reason, v.Kind = f.Run(ctx, rec, runID, surfaces)
 		}
 		rec.Finish(evidence.FlowFinished, flowStart, &evidence.FlowFinishedData{Verdict: v.Verdict, Reason: v.Reason, Kind: v.Kind})
 		rec.Flow = ""
@@ -364,15 +393,46 @@ func (p *Project) flowIDs() ([]string, error) {
 	return ids, err
 }
 
-// newRunDir creates a fresh directory under runs/ and returns its run id.
-func (p *Project) newRunDir() (id, dir string, err error) {
+// checkReplay checks that a run can replay id: it is a run id, and no run
+// with it is recorded.
+func (p *Project) checkReplay(id string) error {
+	if !runIDPattern.MatchString(id) {
+		return fmt.Errorf("%w %q: want YYYYMMDD-HHMMSS-xxxx (UTC start time, 4 lowercase base36 chars)", ErrInvalidRunID, id)
+	}
+	if _, err := time.Parse(runIDTime, id[:len(runIDTime)]); err != nil {
+		return fmt.Errorf("%w %q: %s is not a date and time", ErrInvalidRunID, id, id[:len(runIDTime)])
+	}
+	if dir := p.runDir(id); exists(dir) {
+		return fmt.Errorf("%w: %s", ErrRunExists, dir)
+	}
+	return nil
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func (p *Project) runDir(id string) string { return filepath.Join(p.dir, "runs", id) }
+
+// newRunDir creates the run directory under runs/ for the run id replay,
+// or for a fresh run id when replay is empty, and returns the id.
+func (p *Project) newRunDir(replay string) (id, dir string, err error) {
 	runs := filepath.Join(p.dir, "runs")
 	if err := os.MkdirAll(runs, 0o755); err != nil {
 		return "", "", err
 	}
+	if replay != "" {
+		dir = p.runDir(replay)
+		err = os.Mkdir(dir, 0o755)
+		if errors.Is(err, fs.ErrExist) {
+			return "", "", fmt.Errorf("%w: %s", ErrRunExists, dir)
+		}
+		return replay, dir, err
+	}
 	for {
-		id = placeholderRunID()
-		dir = filepath.Join(runs, id)
+		id = newRunID()
+		dir = p.runDir(id)
 		err = os.Mkdir(dir, 0o755)
 		if errors.Is(err, fs.ErrExist) {
 			continue
@@ -381,9 +441,8 @@ func (p *Project) newRunDir() (id, dir string, err error) {
 	}
 }
 
-// placeholderRunID gives a time-sortable run id with a random suffix. The
-// run identity ticket defines the final format and its reproducibility.
-func placeholderRunID() string {
+// newRunID gives a run id for a run starting now.
+func newRunID() string {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
 	suffix := make([]byte, 4)
 	for i := range suffix {
@@ -393,5 +452,5 @@ func placeholderRunID() string {
 		}
 		suffix[i] = alphabet[n.Int64()]
 	}
-	return time.Now().UTC().Format("20060102-150405") + "-" + string(suffix)
+	return time.Now().UTC().Format(runIDTime) + "-" + string(suffix)
 }
