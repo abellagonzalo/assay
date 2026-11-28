@@ -36,6 +36,18 @@ _Avoid_: Fixture, precondition, arrange
 A titled stretch of a flow's verification, the unit a report lays out and cites evidence against.
 _Avoid_: Stage, action, phase
 
+**Expectation**:
+One named claim a flow makes about a value it observed; the first expectation that does not hold ends the flow with a `fail` verdict.
+_Avoid_: Assertion, check
+
+**Cleanup**:
+Work a flow registers to undo what it created, run in reverse order once the flow ends whatever its verdict; a cleanup that fails never changes the verdict.
+_Avoid_: Teardown, finally, after-hook
+
+**Finding**:
+Something a run surfaces for a human to act on that is not a verdict, such as a cleanup that failed and may have left data behind.
+_Avoid_: Warning, issue, note
+
 **Verdict**:
 The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (it never ran).
 _Avoid_: Result, status, outcome
