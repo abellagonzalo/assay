@@ -1,6 +1,6 @@
 # assay
 
-A deterministic engine for multi-surface QA flows: an LLM authors a flow, the engine runs it against a chosen environment and produces evidence and a verdict.
+A reproducible engine for multi-surface QA flows: an LLM authors a flow, the engine runs it against a chosen environment and produces evidence and a verdict.
 
 ## Language
 
@@ -27,3 +27,7 @@ _Avoid_: Generator, writer
 **Run**:
 One execution of one or more flows against one environment, producing evidence and verdicts.
 _Avoid_: Session, job, execution
+
+**Verdict**:
+The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (it never ran).
+_Avoid_: Result, status, outcome
