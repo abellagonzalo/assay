@@ -13,8 +13,16 @@ A named, typed channel through which a flow touches the system (terminal, HTTP, 
 _Avoid_: Driver, adapter, target
 
 **Environment**:
-A named profile (e.g. local, staging) that binds every logical surface name to a concrete endpoint and its credentials.
+A named profile (e.g. local, staging) that binds logical surface names to concrete endpoints and their credentials; a flow whose surfaces it does not bind is skipped there.
 _Avoid_: Profile, stage, target
+
+**Binding**:
+How one environment reaches one surface: the concrete endpoint, credentials and connection settings behind a logical surface name.
+_Avoid_: Connection, target, endpoint config
+
+**Pre-flight**:
+The checks a run makes before any flow starts (configuration, bindings, flow sources, reachability), reporting every problem at once; if it fails, no flow runs.
+_Avoid_: Validation, dry run, health check
 
 **Helper**:
 A reviewed, reusable Starlark function in `.assay/helpers/` that performs setup or teardown outside the system under test (e.g. creating a staging customer).
