@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,8 +27,15 @@ const maxExecutionSteps = 50_000_000
 // `while`, top-level control flow, global reassignment and recursion are off.
 var fileOptions = &syntax.FileOptions{Set: true}
 
-// verifyPhase names the verify phase in evidence.
-const verifyPhase = "verify"
+// The phases, as named in evidence.
+const (
+	setupPhase  = "setup"
+	verifyPhase = "verify"
+)
+
+// dataParam is the reserved verify parameter that receives what setup
+// returned.
+const dataParam = "data"
 
 // Flow is a loaded, compiled flow file.
 type Flow struct {
@@ -36,8 +44,11 @@ type Flow struct {
 	// File is Path relative to the repo root, as problems cite it.
 	File        string
 	Description string
-	// Surfaces are the surfaces verify declares, by parameter name, in order.
+	// Surfaces are the surfaces setup and verify declare, by parameter
+	// name, in order of first use.
 	Surfaces []string
+	// setupParams and verifyParams are each phase's parameters after ctx.
+	setupParams, verifyParams []string
 	// steps are verify's ctx.step calls with a literal title, in source
 	// order.
 	steps []stepCall
@@ -70,15 +81,28 @@ func Load(id, root, path string) (*Flow, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: flow %s has no module docstring; start the file with a \"\"\"…\"\"\" string that describes what the flow checks", path, id)
 	}
-	surfaces, err := phaseSurfaces(f, verifyPhase)
+	setup, err := phaseParams(f, setupPhase)
 	if err != nil {
 		return nil, err
+	}
+	verify, err := phaseParams(f, verifyPhase)
+	if err != nil {
+		return nil, err
+	}
+	var surfaces []string
+	for _, params := range [][]string{setup, verify} {
+		for _, p := range params {
+			if p != dataParam && !slices.Contains(surfaces, p) {
+				surfaces = append(surfaces, p)
+			}
+		}
 	}
 	prog, err := starlark.FileProgram(f, predeclared.Has)
 	if err != nil {
 		return nil, err
 	}
-	return &Flow{ID: id, Path: path, File: filepath.ToSlash(file), Description: desc, Surfaces: surfaces, steps: stepCalls(f, verifyPhase), prog: prog}, nil
+	return &Flow{ID: id, Path: path, File: filepath.ToSlash(file), Description: desc, Surfaces: surfaces,
+		setupParams: setup, verifyParams: verify, steps: stepCalls(f, verifyPhase), prog: prog}, nil
 }
 
 // stepCalls finds the ctx.step calls with a literal title in a phase's
@@ -117,9 +141,10 @@ func stepCalls(f *syntax.File, phase string) []stepCall {
 	return out
 }
 
-// phaseSurfaces reads the surfaces a phase declares: the plain parameters
-// after ctx in its def.
-func phaseSurfaces(f *syntax.File, phase string) ([]string, error) {
+// phaseParams reads a phase's parameters after ctx: the surfaces it uses
+// and, in verify, the reserved data parameter. They must be plain names;
+// only verify may take data. It gives nil when the file has no such phase.
+func phaseParams(f *syntax.File, phase string) ([]string, error) {
 	for _, stmt := range f.Stmts {
 		def, ok := stmt.(*syntax.DefStmt)
 		if !ok || def.Name.Name != phase {
@@ -128,18 +153,22 @@ func phaseSurfaces(f *syntax.File, phase string) ([]string, error) {
 		if len(def.Params) == 0 {
 			return nil, fmt.Errorf("%s: %s must take ctx as its first parameter", def.Def, phase)
 		}
-		var names []string
+		var params []string
 		for i, p := range def.Params {
 			id, ok := p.(*syntax.Ident)
 			if !ok {
 				start, _ := p.Span()
 				return nil, fmt.Errorf("%s: %s parameters must be plain names (ctx, then the surfaces it uses), without defaults, * or **", start, phase)
 			}
-			if i > 0 {
-				names = append(names, id.Name)
+			if i == 0 {
+				continue
 			}
+			if id.Name == dataParam && phase != verifyPhase {
+				return nil, fmt.Errorf("%s: %q is reserved for what setup returns; only verify can take it", id.NamePos, dataParam)
+			}
+			params = append(params, id.Name)
 		}
-		return names, nil
+		return params, nil
 	}
 	return nil, nil
 }
@@ -176,29 +205,47 @@ func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, surfaces map[stri
 	if err != nil {
 		return classify(err)
 	}
-	verify, ok := globals["verify"].(*starlark.Function)
+	verify, ok := globals[verifyPhase].(*starlark.Function)
 	if !ok {
 		return evidence.VerdictError, fmt.Sprintf("%s: flow must define verify(ctx, <surfaces…>)", fl.Path), evidence.KindAuthor
 	}
-	args := starlark.Tuple{&ctxValue{st: st}}
-	for _, name := range fl.Surfaces {
-		args = append(args, &surfaceValue{s: surfaces[name]})
-	}
 
-	rec.Phase = verifyPhase
-	start := time.Now()
-	rec.Emit(evidence.PhaseStarted, nil)
-	_, err = starlark.Call(thread, verify, args, nil)
-	st.closeStep()
-	if err != nil {
-		fl.recordNotReached(st)
+	var data starlark.Value = starlark.None
+	if setup, ok := globals[setupPhase].(*starlark.Function); ok {
+		data, err = fl.runPhase(thread, st, setupPhase, setup, fl.setupParams, surfaces, nil)
+		if err != nil {
+			return classifySetup(err)
+		}
 	}
-	rec.Finish(evidence.PhaseFinished, start, nil)
-	rec.Phase = ""
-	if err != nil {
+	if _, err := fl.runPhase(thread, st, verifyPhase, verify, fl.verifyParams, surfaces, data); err != nil {
 		return classify(err)
 	}
 	return evidence.VerdictPass, "", ""
+}
+
+// runPhase calls a phase function with ctx, its surfaces and, where it
+// takes it, data, and records the phase.
+func (fl *Flow) runPhase(thread *starlark.Thread, st *state, phase string, fn *starlark.Function, params []string, surfaces map[string]*Surface, data starlark.Value) (starlark.Value, error) {
+	args := starlark.Tuple{&ctxValue{st: st}}
+	for _, name := range params {
+		if name == dataParam {
+			args = append(args, data)
+			continue
+		}
+		args = append(args, &surfaceValue{s: surfaces[name]})
+	}
+
+	st.rec.Phase = phase
+	start := time.Now()
+	st.rec.Emit(evidence.PhaseStarted, nil)
+	res, err := starlark.Call(thread, fn, args, nil)
+	st.closeStep()
+	if err != nil && phase == verifyPhase {
+		fl.recordNotReached(st)
+	}
+	st.rec.Finish(evidence.PhaseFinished, start, nil)
+	st.rec.Phase = ""
+	return res, err
 }
 
 // recordNotReached records, after verify ended early, each titled step
@@ -229,6 +276,17 @@ func classify(err error) (evidence.Verdict, string, evidence.ErrorKind) {
 		return evidence.VerdictError, evalErr.Backtrace(), evidence.KindAuthor
 	}
 	return evidence.VerdictError, err.Error(), evidence.KindAuthor
+}
+
+// classifySetup maps an error that ended setup to a verdict. Setup only
+// prepares data, so a failure there means the flow could not be judged:
+// what would fail verify is an environment error in setup.
+func classifySetup(err error) (evidence.Verdict, string, evidence.ErrorKind) {
+	verdict, reason, kind := classify(err)
+	if verdict == evidence.VerdictFail {
+		verdict, kind = evidence.VerdictError, evidence.KindEnvironment
+	}
+	return verdict, "setup: " + reason, kind
 }
 
 const stateKey = "assay.flow.state"

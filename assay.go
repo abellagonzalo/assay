@@ -321,7 +321,7 @@ func (p *Project) load(selected []string) ([]*flow.Flow, error) {
 		}
 		for _, name := range f.Surfaces {
 			if _, ok := p.cfg.Surfaces[name]; !ok {
-				errs = append(errs, fmt.Errorf("%s: verify parameter %q names no surface declared in config; declared surfaces are %s",
+				errs = append(errs, fmt.Errorf("%s: phase parameter %q names no surface declared in config; declared surfaces are %s",
 					f.Path, name, strings.Join(slices.Sorted(maps.Keys(p.cfg.Surfaces)), ", ")))
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 	"go.starlark.net/syntax"
 
 	"github.com/abellagonzalo/assay/evidence"
@@ -16,6 +17,23 @@ import (
 // universe.
 var predeclared = starlark.StringDict{
 	"expect": starlark.NewBuiltin("expect", expectBuiltin),
+	"struct": starlark.NewBuiltin("struct", starlarkstruct.Make),
+	"fail":   starlark.NewBuiltin("fail", failBuiltin),
+}
+
+// failBuiltin is Starlark's fail, but ends the flow with an environment
+// error: a flow calls it when it cannot go on, not when the system
+// misbehaved, which is what expect is for.
+func failBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	// Check fail's own arguments first, so that misusing fail stays an
+	// author error; Starlark's fail reads sep itself.
+	var sep string
+	if err := starlark.UnpackArgs(b.Name(), nil, kwargs, "sep?", &sep); err != nil {
+		return nil, err
+	}
+	_, err := starlark.Universe["fail"].(*starlark.Builtin).CallInternal(thread, args, kwargs)
+	where := thread.CallFrame(1).Pos.String()
+	return nil, &callError{evidence.VerdictError, evidence.KindEnvironment, fmt.Sprintf("%s: %v", where, err)}
 }
 
 // ctxValue is the ctx a flow's phases receive.
@@ -63,6 +81,9 @@ func (c *ctxValue) step(thread *starlark.Thread, b *starlark.Builtin, args starl
 	}
 	if strings.TrimSpace(title) == "" {
 		return nil, fmt.Errorf("%s: title must not be empty", b.Name())
+	}
+	if c.st.rec.Phase != verifyPhase {
+		return nil, fmt.Errorf("%s: steps belong in verify; setup only prepares data", b.Name())
 	}
 	c.st.openStep(title, thread.CallFrame(1).Pos)
 	return starlark.None, nil
@@ -214,6 +235,13 @@ func toGo(v starlark.Value) any {
 				continue
 			}
 			out[string(key)] = toGo(item[1])
+		}
+		return out
+	case *starlarkstruct.Struct:
+		out := make(map[string]any, len(v.AttrNames()))
+		for _, name := range v.AttrNames() {
+			field, _ := v.Attr(name)
+			out[name] = toGo(field)
 		}
 		return out
 	case starlark.Iterable:
