@@ -23,6 +23,16 @@ func decode(zero any, fields map[string]any) (any, error) {
 		}
 		return nil, nil
 	}
+	v, err := decodeStruct(t, fields, ", "+keyTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return v.Interface(), nil
+}
+
+// decodeStruct fills a new value of struct type t from fields. engineKeys
+// lists, for the error message, keys valid here besides t's own.
+func decodeStruct(t reflect.Type, fields map[string]any, engineKeys string) (reflect.Value, error) {
 	v := reflect.New(t).Elem()
 	known := map[string]bool{}
 	var errs []error
@@ -39,10 +49,14 @@ func decode(zero any, fields map[string]any) (any, error) {
 			if def, ok := sf.Tag.Lookup("default"); ok {
 				var parsed any
 				if err := yaml.Unmarshal([]byte(def), &parsed); err != nil {
-					return nil, fmt.Errorf("%s: bad default %q: %w", key, def, err)
+					return v, fmt.Errorf("%s: bad default %q: %w", key, def, err)
 				}
 				raw, present = parsed, true
 			}
+		}
+		if !present && sf.Type.Kind() == reflect.Struct && sf.Type != durationType {
+			// An absent mapping still gets its fields' defaults and checks.
+			raw, present = map[string]any{}, true
 		}
 		if !present {
 			if slices.Contains(strings.Split(opts, ","), "required") {
@@ -62,12 +76,9 @@ func decode(zero any, fields map[string]any) (any, error) {
 	}
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
-		errs = append(errs, fmt.Errorf("unknown keys %s; known keys are %s, timeout", strings.Join(unknown, ", "), strings.Join(slices.Sorted(maps.Keys(known)), ", ")))
+		errs = append(errs, fmt.Errorf("unknown keys %s; known keys are %s%s", strings.Join(unknown, ", "), strings.Join(slices.Sorted(maps.Keys(known)), ", "), engineKeys))
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return v.Interface(), nil
+	return v, errors.Join(errs...)
 }
 
 var durationType = reflect.TypeOf(time.Duration(0))
@@ -138,6 +149,16 @@ func set(f reflect.Value, raw any) error {
 			out.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(s))
 		}
 		f.Set(out)
+	case reflect.Struct:
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("want a mapping, got %v", raw)
+		}
+		v, err := decodeStruct(f.Type(), m, "")
+		if err != nil {
+			return err
+		}
+		f.Set(v)
 	default:
 		return fmt.Errorf("unsupported config field type %s", f.Type())
 	}

@@ -123,6 +123,20 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	defer cancel()
 	c := surface.NewCall(ctx, v.s.Instance, goArgs)
 	result, err := p.Func(c)
+	var derived *Surface
+	if err == nil && p.Derives {
+		inst, ok := result.(surface.Instance)
+		if !ok {
+			err = fmt.Errorf("surface type %s: %s derives a surface but returned %T", v.s.Type.Name, p.Name, result)
+		} else {
+			// A derived surface keeps its parent's name, so its calls are
+			// recorded under the same surface.
+			d := *v.s
+			d.Instance = inst
+			derived = &d
+			result = nil
+		}
+	}
 	// Only the call's own deadline is a call-scope timeout; the run's
 	// context ending is not.
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && st.ctx.Err() == nil
@@ -143,6 +157,8 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	st.rec.Finish(evidence.CallFinished, start, finished)
 
 	switch {
+	case derived != nil:
+		return &surfaceValue{s: derived}, nil
 	case err == nil:
 		return toStarlark(result), nil
 	case timedOut:

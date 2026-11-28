@@ -21,6 +21,7 @@ import (
 	"github.com/abellagonzalo/assay/internal/flow"
 	"github.com/abellagonzalo/assay/internal/record"
 	"github.com/abellagonzalo/assay/surface"
+	"github.com/abellagonzalo/assay/surfaces/http"
 	"github.com/abellagonzalo/assay/surfaces/terminal"
 )
 
@@ -69,7 +70,7 @@ var ErrNoEnvironment = errors.New("no environment selected")
 var ErrUnknownEnvironment = errors.New("unknown environment")
 
 // builtinTypes are the surface types every project has.
-var builtinTypes = []*surface.Type{&terminal.Type}
+var builtinTypes = []*surface.Type{&terminal.Type, &http.Type}
 
 // ErrNoProject is returned by Open when no .assay/ directory is found.
 var ErrNoProject = errors.New("no " + DirName + " directory found")

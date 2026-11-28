@@ -19,8 +19,9 @@ type Type struct {
 	// Config is a zero value of the struct a binding decodes into. Its fields
 	// are tagged `assay:"<key>[,required]"`, with optional `desc:"…"` and
 	// `default:"…"` tags. Supported field types are string, bool, int,
-	// float64, time.Duration, []string and map[string]string. Keys the
-	// struct does not declare are config errors.
+	// float64, time.Duration, []string, map[string]string and nested structs
+	// tagged the same way, which config writes as a mapping. Keys the struct
+	// does not declare are config errors.
 	Config any
 	// Open opens the surface for one run, for a binding whose config has been
 	// merged and decoded.
@@ -54,8 +55,13 @@ type Primitive struct {
 	Name   string
 	Params []Param
 	// Returns is the object the primitive returns, or nil when it returns a
-	// plain value.
+	// plain value or derives a surface.
 	Returns *Object
+	// Derives marks a primitive that returns a derived surface, such as
+	// HTTP's with_headers: Func returns a new Instance, and the flow receives
+	// a surface of the same type and name. A derived surface shares its
+	// parent's lifecycle: the engine never pings or closes it.
+	Derives bool
 	// Func performs one call.
 	Func func(c *Call) (any, error)
 	// Check, if set, reports why this primitive cannot be used with a
