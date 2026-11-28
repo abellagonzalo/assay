@@ -507,3 +507,60 @@ def verify(ctx, api):
 		t.Errorf("recorded headers = %#v, want only Accept: text/csv", req["headers"])
 	}
 }
+
+func TestRedirectLoopStopsAfterTenAsAnEnvironmentError(t *testing.T) {
+	hops := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hops++
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	root := project(t, map[string]string{"config.yaml": httpConfig(srv.URL, ""), "flows/call.star": pingFlow})
+
+	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+
+	if v.Verdict != assay.VerdictError || v.Kind != assay.KindEnvironment || !strings.Contains(v.Reason, "10 redirects") {
+		t.Errorf("verdict %q kind %q (%s), want error/environment naming the redirect limit", v.Verdict, v.Kind, v.Reason)
+	}
+	if hops != 11 {
+		t.Errorf("server got %d requests, want the first plus 10 redirects", hops)
+	}
+}
+
+func TestUnresolvableHostIsAnEnvironmentError(t *testing.T) {
+	// .invalid never resolves (RFC 6761).
+	root := project(t, map[string]string{"config.yaml": httpConfig("http://assay-test.invalid", ""), "flows/call.star": pingFlow})
+
+	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+
+	if v.Verdict != assay.VerdictError || v.Kind != assay.KindEnvironment || !strings.Contains(v.Reason, "assay-test.invalid") {
+		t.Errorf("verdict %q kind %q (%s), want error/environment naming the host", v.Verdict, v.Kind, v.Reason)
+	}
+}
+
+func TestSlowResponseIsACallTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	root := project(t, map[string]string{
+		"config.yaml": httpConfig(srv.URL, ""),
+		"flows/slow.star": `"""The API hangs."""
+
+def verify(ctx, api):
+    ctx.step("Hangs")
+    api.get("/slow", timeout = "200ms")
+`,
+	})
+
+	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+
+	if v.Verdict != assay.VerdictError || v.Kind != assay.KindEnvironment || !strings.Contains(v.Reason, "timeout (scope: call)") {
+		t.Errorf("verdict %q kind %q (%s), want error/environment naming a call-scope timeout", v.Verdict, v.Kind, v.Reason)
+	}
+}
