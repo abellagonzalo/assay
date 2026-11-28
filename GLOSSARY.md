@@ -20,9 +20,9 @@ _Avoid_: Profile, stage, target
 A reviewed, reusable Starlark function in `.assay/helpers/` that performs setup or teardown outside the system under test (e.g. creating a staging customer).
 _Avoid_: Fixture, util, library
 
-**File**:
+**Resource**:
 A static, versioned file kept in the repo that a flow sends to the system under test, e.g. as an upload.
-_Avoid_: Fixture, asset, attachment
+_Avoid_: Fixture, asset, attachment, file
 
 **Author**:
 Whoever writes a flow — by design an LLM agent, sometimes a human.
