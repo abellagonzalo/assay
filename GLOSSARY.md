@@ -60,6 +60,14 @@ _Avoid_: Index, manifest, docs
 One execution of one or more flows against one environment, producing evidence and verdicts.
 _Avoid_: Session, job, execution
 
+**Rerun**:
+A new run, with its own identity, of the flows that failed or errored in an earlier run, linked to it; the earlier run's verdicts are never changed.
+_Avoid_: Retry, re-execution
+
+**Replay**:
+A run made with an earlier run's identity, so that names and random choices come out the same, to reproduce what happened.
+_Avoid_: Rerun, retry, repeat
+
 **Setup**:
 The optional first phase of a flow that prepares data outside the system under test, usually through helpers; a flow that breaks here could not be judged.
 _Avoid_: Fixture, precondition, arrange
