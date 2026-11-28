@@ -84,8 +84,8 @@ def verify(ctx):
 	}
 }
 
-func TestStepBudgetStopsRunawayFlows(t *testing.T) {
-	root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/f.star": `"""Burns steps."""
+func TestExecutionBudgetStopsRunawayFlows(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/f.star": `"""Loops far past the execution budget."""
 
 def verify(ctx):
     ctx.step("Spin")

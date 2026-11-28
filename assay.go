@@ -11,7 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,22 +26,22 @@ import (
 const DirName = ".assay"
 
 // Outcome is how a run ended.
-type Outcome string
+type Outcome = evidence.Outcome
 
 // The run outcomes.
 const (
-	OutcomeCompleted Outcome = "completed"
+	OutcomeCompleted = evidence.OutcomeCompleted
 )
 
 // Verdict is the outcome of one flow in a run.
-type Verdict string
+type Verdict = evidence.Verdict
 
 // The verdicts.
 const (
-	VerdictPass    Verdict = "pass"
-	VerdictFail    Verdict = "fail"
-	VerdictError   Verdict = "error"
-	VerdictSkipped Verdict = "skipped"
+	VerdictPass    = evidence.VerdictPass
+	VerdictFail    = evidence.VerdictFail
+	VerdictError   = evidence.VerdictError
+	VerdictSkipped = evidence.VerdictSkipped
 )
 
 // ErrNoProject is returned by Open when no .assay/ directory is found.
@@ -94,13 +94,13 @@ type RunOptions struct {
 type RunResult struct {
 	RunID   string
 	Outcome Outcome
-	Flows   []FlowResult
+	Flows   []FlowVerdict
 	// RunDir is the run directory holding the evidence.
 	RunDir string
 }
 
-// FlowResult is one flow's verdict. Reason explains any verdict but pass.
-type FlowResult struct {
+// FlowVerdict is one flow's verdict. Reason explains any verdict but pass.
+type FlowVerdict struct {
 	ID      string
 	Verdict Verdict
 	Reason  string
@@ -136,13 +136,13 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		flowStart := time.Now()
 		rec.Emit(evidence.FlowStarted, &evidence.FlowStartedData{Description: f.Description})
 		verdict, reason := f.Run(rec)
-		rec.Finish(evidence.FlowFinished, flowStart, &evidence.FlowFinishedData{Verdict: string(verdict), Reason: reason})
+		rec.Finish(evidence.FlowFinished, flowStart, &evidence.FlowFinishedData{Verdict: verdict, Reason: reason})
 		rec.Flow = ""
 		rec.Sync()
-		res.Flows = append(res.Flows, FlowResult{ID: f.ID, Verdict: Verdict(verdict), Reason: reason})
+		res.Flows = append(res.Flows, FlowVerdict{ID: f.ID, Verdict: verdict, Reason: reason})
 	}
 
-	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: string(res.Outcome)})
+	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome})
 	rec.Sync()
 	if err := rec.Close(); err != nil {
 		return res, fmt.Errorf("writing evidence: %w", err)
@@ -218,20 +218,20 @@ func (p *Project) flowIDs() ([]string, error) {
 		ids = append(ids, strings.TrimSuffix(filepath.ToSlash(rel), ".star"))
 		return nil
 	})
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids, err
 }
 
 // newRunDir creates a fresh directory under runs/ and returns its run id.
-func (p *Project) newRunDir() (string, string, error) {
+func (p *Project) newRunDir() (id, dir string, err error) {
 	runs := filepath.Join(p.dir, "runs")
 	if err := os.MkdirAll(runs, 0o755); err != nil {
 		return "", "", err
 	}
 	for {
-		id := placeholderRunID()
-		dir := filepath.Join(runs, id)
-		err := os.Mkdir(dir, 0o755)
+		id = placeholderRunID()
+		dir = filepath.Join(runs, id)
+		err = os.Mkdir(dir, 0o755)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}

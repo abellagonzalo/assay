@@ -1,6 +1,7 @@
 package assay_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/abellagonzalo/assay"
@@ -25,7 +26,7 @@ func TestConfigIsStrict(t *testing.T) {
 
 func TestOpenFindsProjectFromSubdirectory(t *testing.T) {
 	root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/a.star": "\"\"\"A.\"\"\"\ndef verify(ctx):\n    pass\n"})
-	sub := root + "/deep/er"
+	sub := filepath.Join(root, "deep", "er")
 	mkdir(t, sub)
 	p, err := assay.Open(sub)
 	if err != nil {

@@ -37,6 +37,25 @@ const (
 	Expect        Type = "expect"
 )
 
+// Verdict is the outcome of one flow in a run.
+type Verdict string
+
+// The verdicts.
+const (
+	VerdictPass    Verdict = "pass"
+	VerdictFail    Verdict = "fail"
+	VerdictError   Verdict = "error"
+	VerdictSkipped Verdict = "skipped"
+)
+
+// Outcome is how a run ended.
+type Outcome string
+
+// The run outcomes.
+const (
+	OutcomeCompleted Outcome = "completed"
+)
+
 // Event is one entry in a run's evidence. Seq numbers events from 1 in the
 // order they happened. Flow, Phase and Step give the context the event
 // happened in, when it has one. Payload holds the fields specific to Type,
@@ -61,7 +80,7 @@ type RunStartedData struct {
 
 // RunFinishedData is the payload of a run_finished event.
 type RunFinishedData struct {
-	Outcome string `json:"outcome"`
+	Outcome Outcome `json:"outcome"`
 }
 
 // FlowStartedData is the payload of a flow_started event.
@@ -72,8 +91,8 @@ type FlowStartedData struct {
 // FlowFinishedData is the payload of a flow_finished event. Reason explains
 // a verdict other than pass.
 type FlowFinishedData struct {
-	Verdict string `json:"verdict"`
-	Reason  string `json:"reason,omitempty"`
+	Verdict Verdict `json:"verdict"`
+	Reason  string  `json:"reason,omitempty"`
 }
 
 // ExpectData is the payload of an expect event: one expectation, the value

@@ -5,13 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/abellagonzalo/assay"
 	"github.com/abellagonzalo/assay/evidence"
 )
 
-// project writes a fixture repo with an .assay/ directory holding the given
+// project writes a test repo with an .assay/ directory holding the given
 // files (paths relative to .assay/) and returns the repo root.
 func project(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -96,7 +97,7 @@ def verify(ctx):
 		evidence.FlowFinished,
 		evidence.RunFinished,
 	}
-	if got := types(events); !equalTypes(got, want) {
+	if got := types(events); !slices.Equal(got, want) {
 		t.Fatalf("event types = %v, want %v", got, want)
 	}
 	for i, e := range events {
@@ -123,25 +124,13 @@ def verify(ctx):
 		}
 	}
 	ff := events[10].Payload.(*evidence.FlowFinishedData)
-	if ff.Verdict != "pass" {
+	if ff.Verdict != evidence.VerdictPass {
 		t.Errorf("flow_finished verdict = %q", ff.Verdict)
 	}
 	rf := events[11].Payload.(*evidence.RunFinishedData)
-	if rf.Outcome != "completed" {
+	if rf.Outcome != evidence.OutcomeCompleted {
 		t.Errorf("run_finished outcome = %q", rf.Outcome)
 	}
-}
-
-func equalTypes(a, b []evidence.Type) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func TestFailingExpectationEndsVerifyWithFail(t *testing.T) {
@@ -194,7 +183,7 @@ def verify(ctx):
 	}
 
 	last := events[len(events)-2] // flow_finished, before run_finished
-	if ff := last.Payload.(*evidence.FlowFinishedData); last.Type != evidence.FlowFinished || ff.Verdict != "fail" {
+	if ff := last.Payload.(*evidence.FlowFinishedData); last.Type != evidence.FlowFinished || ff.Verdict != evidence.VerdictFail {
 		t.Errorf("flow_finished = %+v", last)
 	}
 }
