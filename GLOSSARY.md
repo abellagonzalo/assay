@@ -28,6 +28,14 @@ _Avoid_: Generator, writer
 One execution of one or more flows against one environment, producing evidence and verdicts.
 _Avoid_: Session, job, execution
 
+**Setup**:
+The optional first phase of a flow that prepares data outside the system under test, usually through helpers; a flow that breaks here could not be judged.
+_Avoid_: Fixture, precondition, arrange
+
+**Step**:
+A titled stretch of a flow's verification, the unit a report lays out and cites evidence against.
+_Avoid_: Stage, action, phase
+
 **Verdict**:
 The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (it never ran).
 _Avoid_: Result, status, outcome
