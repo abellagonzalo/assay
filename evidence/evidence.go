@@ -26,17 +26,20 @@ type Type string
 
 // The event types.
 const (
-	RunStarted    Type = "run_started"
-	RunFinished   Type = "run_finished"
-	FlowStarted   Type = "flow_started"
-	FlowFinished  Type = "flow_finished"
-	PhaseStarted  Type = "phase_started"
-	PhaseFinished Type = "phase_finished"
-	StepStarted   Type = "step_started"
-	StepFinished  Type = "step_finished"
-	Expect        Type = "expect"
-	CallStarted   Type = "call_started"
-	CallFinished  Type = "call_finished"
+	RunStarted     Type = "run_started"
+	RunFinished    Type = "run_finished"
+	FlowStarted    Type = "flow_started"
+	FlowFinished   Type = "flow_finished"
+	PhaseStarted   Type = "phase_started"
+	PhaseFinished  Type = "phase_finished"
+	StepStarted    Type = "step_started"
+	StepFinished   Type = "step_finished"
+	Expect         Type = "expect"
+	Log            Type = "log"
+	Problem        Type = "problem"
+	StepNotReached Type = "step_not_reached"
+	CallStarted    Type = "call_started"
+	CallFinished   Type = "call_finished"
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -109,6 +112,45 @@ type FlowFinishedData struct {
 	Kind    ErrorKind `json:"kind,omitempty"` // set for error verdicts
 }
 
+// StepStartedData is the payload of a step_started event. An implicit
+// step is the untitled one the engine opens for work done in verify before
+// its first ctx.step. A step_not_reached event names, in its Step, a
+// titled step verify did not reach because it ended early.
+type StepStartedData struct {
+	Implicit bool `json:"implicit,omitempty"`
+}
+
+// LogData is the payload of a log event: a message the flow recorded with
+// ctx.log, and the data it attached, if any.
+type LogData struct {
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+// Severity says whether a problem blocks: errors do, warnings and hints
+// never do.
+type Severity string
+
+// The severities.
+const (
+	SeverityError   Severity = "error"
+	SeverityWarning Severity = "warning"
+	SeverityHint    Severity = "hint"
+)
+
+// ProblemData is the payload of a problem event: a coded, located issue
+// the engine found while running a flow. Code is stable; File (relative
+// to the repo root), Line and Col locate the cause.
+type ProblemData struct {
+	Code     string   `json:"code"`
+	Severity Severity `json:"severity"`
+	File     string   `json:"file,omitempty"`
+	Line     int32    `json:"line,omitempty"`
+	Col      int32    `json:"col,omitempty"`
+	Message  string   `json:"message"`
+	Hint     string   `json:"hint,omitempty"`
+}
+
 // CallStartedData is the payload of a call_started event: one call of a
 // surface's primitive, with the arguments the flow passed.
 type CallStartedData struct {
@@ -131,14 +173,18 @@ type CallFinishedData struct {
 }
 
 // ExpectData is the payload of an expect event: one expectation, the value
-// it observed in full, and whether it held.
+// it observed in full, and whether it held. Message explains a failure;
+// Paths lists, for a failed to_equal, every path where actual and expected
+// differ.
 type ExpectData struct {
-	Label    string `json:"label"`
-	Matcher  string `json:"matcher"`
-	Expected any    `json:"expected"`
-	Actual   any    `json:"actual"`
-	OK       bool   `json:"ok"`
-	Message  string `json:"message,omitempty"`
+	Label    string   `json:"label"`
+	Matcher  string   `json:"matcher"`
+	Negated  bool     `json:"negated,omitempty"` // the matcher was reached through .not_
+	Expected any      `json:"expected"`
+	Actual   any      `json:"actual"`
+	OK       bool     `json:"ok"`
+	Message  string   `json:"message,omitempty"`
+	Paths    []string `json:"paths,omitempty"`
 }
 
 func newPayload(t Type) any {
@@ -151,8 +197,14 @@ func newPayload(t Type) any {
 		return &FlowStartedData{}
 	case FlowFinished:
 		return &FlowFinishedData{}
+	case StepStarted:
+		return &StepStartedData{}
 	case Expect:
 		return &ExpectData{}
+	case Log:
+		return &LogData{}
+	case Problem:
+		return &ProblemData{}
 	case CallStarted:
 		return &CallStartedData{}
 	case CallFinished:

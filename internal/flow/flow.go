@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,19 +26,38 @@ const maxExecutionSteps = 50_000_000
 // `while`, top-level control flow, global reassignment and recursion are off.
 var fileOptions = &syntax.FileOptions{Set: true}
 
+// verifyPhase names the verify phase in evidence.
+const verifyPhase = "verify"
+
 // Flow is a loaded, compiled flow file.
 type Flow struct {
-	ID          string
-	Path        string
+	ID   string
+	Path string
+	// File is Path relative to the repo root, as problems cite it.
+	File        string
 	Description string
 	// Surfaces are the surfaces verify declares, by parameter name, in order.
 	Surfaces []string
-	prog     *starlark.Program
+	// steps are verify's ctx.step calls with a literal title, in source
+	// order.
+	steps []stepCall
+	prog  *starlark.Program
 }
 
-// Load parses and compiles the flow file at path. It rejects files without a
-// module docstring and code the flow dialect forbids.
-func Load(id, path string) (*Flow, error) {
+// stepCall is a ctx.step call in a flow's source.
+type stepCall struct {
+	title string
+	pos   syntax.Position
+}
+
+// Load parses and compiles the flow file at path, in the repo at root. It
+// rejects files without a module docstring and code the flow dialect
+// forbids.
+func Load(id, root, path string) (*Flow, error) {
+	file, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, err
+	}
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -50,7 +70,7 @@ func Load(id, path string) (*Flow, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: flow %s has no module docstring; start the file with a \"\"\"…\"\"\" string that describes what the flow checks", path, id)
 	}
-	surfaces, err := phaseSurfaces(f, "verify")
+	surfaces, err := phaseSurfaces(f, verifyPhase)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +78,43 @@ func Load(id, path string) (*Flow, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Flow{ID: id, Path: path, Description: desc, Surfaces: surfaces, prog: prog}, nil
+	return &Flow{ID: id, Path: path, File: filepath.ToSlash(file), Description: desc, Surfaces: surfaces, steps: stepCalls(f, verifyPhase), prog: prog}, nil
+}
+
+// stepCalls finds the ctx.step calls with a literal title in a phase's
+// body, in source order.
+func stepCalls(f *syntax.File, phase string) []stepCall {
+	var out []stepCall
+	for _, stmt := range f.Stmts {
+		def, ok := stmt.(*syntax.DefStmt)
+		if !ok || def.Name.Name != phase || len(def.Params) == 0 {
+			continue
+		}
+		ctx, ok := def.Params[0].(*syntax.Ident)
+		if !ok {
+			continue
+		}
+		for _, body := range def.Body {
+			syntax.Walk(body, func(n syntax.Node) bool {
+				call, ok := n.(*syntax.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				dot, ok := call.Fn.(*syntax.DotExpr)
+				if !ok || dot.Name.Name != "step" {
+					return true
+				}
+				if x, ok := dot.X.(*syntax.Ident); !ok || x.Name != ctx.Name {
+					return true
+				}
+				if lit, ok := call.Args[0].(*syntax.Literal); ok && lit.Token == syntax.STRING {
+					out = append(out, stepCall{title: lit.Value.(string), pos: call.Lparen})
+				}
+				return true
+			})
+		}
+	}
+	return out
 }
 
 // phaseSurfaces reads the surfaces a phase declares: the plain parameters
@@ -111,7 +167,7 @@ func docstring(f *syntax.File) (string, bool) {
 // and the error kind. surfaces holds an opened surface for each name in
 // fl.Surfaces.
 func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, surfaces map[string]*Surface) (evidence.Verdict, string, evidence.ErrorKind) {
-	st := &state{ctx: ctx, rec: rec}
+	st := &state{ctx: ctx, rec: rec, file: fl.File}
 	thread := &starlark.Thread{Name: fl.ID}
 	thread.SetMaxExecutionSteps(maxExecutionSteps)
 	thread.SetLocal(stateKey, st)
@@ -129,17 +185,33 @@ func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, surfaces map[stri
 		args = append(args, &surfaceValue{s: surfaces[name]})
 	}
 
-	rec.Phase = "verify"
+	rec.Phase = verifyPhase
 	start := time.Now()
 	rec.Emit(evidence.PhaseStarted, nil)
 	_, err = starlark.Call(thread, verify, args, nil)
 	st.closeStep()
+	if err != nil {
+		fl.recordNotReached(st)
+	}
 	rec.Finish(evidence.PhaseFinished, start, nil)
 	rec.Phase = ""
 	if err != nil {
 		return classify(err)
 	}
 	return evidence.VerdictPass, "", ""
+}
+
+// recordNotReached records, after verify ended early, each titled step
+// written after the step it ended in. Steps whose title is not a literal
+// cannot be named, so they are not recorded.
+func (fl *Flow) recordNotReached(st *state) {
+	for _, s := range fl.steps {
+		if s.pos.Line > st.stepPos.Line || s.pos.Line == st.stepPos.Line && s.pos.Col > st.stepPos.Col {
+			st.rec.Step = s.title
+			st.rec.Emit(evidence.StepNotReached, nil)
+		}
+	}
+	st.rec.Step = ""
 }
 
 // classify maps an error that ended a phase to a verdict.
@@ -163,8 +235,13 @@ const stateKey = "assay.flow.state"
 
 // state is the per-flow run state the builtins share.
 type state struct {
-	ctx       context.Context
-	rec       *record.Recorder
+	ctx  context.Context
+	rec  *record.Recorder
+	file string // the flow file, relative to the repo root
+	// inStep says a step is open; stepPos is where the latest titled step
+	// was opened.
+	inStep    bool
+	stepPos   syntax.Position
 	stepStart time.Time
 }
 
@@ -172,17 +249,44 @@ func stateOf(thread *starlark.Thread) *state {
 	return thread.Local(stateKey).(*state)
 }
 
-func (st *state) openStep(title string) {
+// openStep closes the current step, if any, and opens one titled title
+// (or an implicit one, for ""), called at pos.
+func (st *state) openStep(title string, pos syntax.Position) {
 	st.closeStep()
 	st.rec.Step = title
+	st.inStep = true
+	if title != "" {
+		st.stepPos = pos
+	}
 	st.stepStart = time.Now()
-	st.rec.Emit(evidence.StepStarted, nil)
+	st.rec.Emit(evidence.StepStarted, &evidence.StepStartedData{Implicit: title == ""})
 }
 
 func (st *state) closeStep() {
-	if st.rec.Step == "" {
+	if !st.inStep {
 		return
 	}
 	st.rec.Finish(evidence.StepFinished, st.stepStart, nil)
 	st.rec.Step = ""
+	st.inStep = false
+}
+
+// emitWork records an event for work a flow did: an expectation, a log or
+// a call. Work done in verify before its first ctx.step opens an implicit
+// untitled step, with a warning located at the builtin's caller.
+func (st *state) emitWork(thread *starlark.Thread, t evidence.Type, payload any) int64 {
+	if !st.inStep && st.rec.Phase == verifyPhase {
+		pos := thread.CallFrame(1).Pos
+		st.rec.Emit(evidence.Problem, &evidence.ProblemData{
+			Code:     "implicit_step",
+			Severity: evidence.SeverityWarning,
+			File:     st.file,
+			Line:     pos.Line,
+			Col:      pos.Col,
+			Message:  "verify does work before its first ctx.step, so it is recorded in an untitled step",
+			Hint:     "start verify with ctx.step(\"…\") to title its first step",
+		})
+		st.openStep("", pos)
+	}
+	return st.rec.Emit(t, payload)
 }

@@ -73,7 +73,7 @@ The optional first phase of a flow that prepares data outside the system under t
 _Avoid_: Fixture, precondition, arrange
 
 **Step**:
-A titled stretch of a flow's verification, the unit a report lays out and cites evidence against.
+A titled stretch of a flow's verification, the unit a report lays out and cites evidence against. Work done before the first titled step lands in one implicit, untitled step.
 _Avoid_: Stage, action, phase
 
 **Expectation**:

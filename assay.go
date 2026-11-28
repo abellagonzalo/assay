@@ -314,7 +314,7 @@ func (p *Project) load(selected []string) ([]*flow.Flow, error) {
 	var flows []*flow.Flow
 	var errs []error
 	for _, id := range ids {
-		f, err := flow.Load(id, p.flowPath(id))
+		f, err := flow.Load(id, p.root, p.flowPath(id))
 		if err != nil {
 			errs = append(errs, err)
 			continue

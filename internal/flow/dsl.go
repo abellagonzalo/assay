@@ -3,9 +3,11 @@ package flow
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/syntax"
 
 	"github.com/abellagonzalo/assay/evidence"
 )
@@ -29,17 +31,32 @@ func (c *ctxValue) Type() string          { return "ctx" }
 func (c *ctxValue) Freeze()               {}
 func (c *ctxValue) Truth() starlark.Bool  { return starlark.True }
 func (c *ctxValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ctx") }
-func (c *ctxValue) AttrNames() []string   { return []string{"step"} }
+func (c *ctxValue) AttrNames() []string   { return []string{"log", "step"} }
 
 func (c *ctxValue) Attr(name string) (starlark.Value, error) {
-	if name == "step" {
+	switch name {
+	case "step":
 		return starlark.NewBuiltin("ctx.step", c.step), nil
+	case "log":
+		return starlark.NewBuiltin("ctx.log", c.log), nil
 	}
 	return nil, nil
 }
 
+// log records a note, and optional data, in the current step. It never
+// affects the verdict.
+func (c *ctxValue) log(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var msg string
+	var data starlark.Value = starlark.None
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "msg", &msg, "data?", &data); err != nil {
+		return nil, err
+	}
+	c.st.emitWork(thread, evidence.Log, &evidence.LogData{Message: msg, Data: toGo(data)})
+	return starlark.None, nil
+}
+
 // step closes the current step, if any, and opens a new one.
-func (c *ctxValue) step(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (c *ctxValue) step(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var title string
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &title); err != nil {
 		return nil, err
@@ -47,7 +64,7 @@ func (c *ctxValue) step(_ *starlark.Thread, b *starlark.Builtin, args starlark.T
 	if strings.TrimSpace(title) == "" {
 		return nil, fmt.Errorf("%s: title must not be empty", b.Name())
 	}
-	c.st.openStep(title)
+	c.st.openStep(title, thread.CallFrame(1).Pos)
 	return starlark.None, nil
 }
 
@@ -65,10 +82,11 @@ func expectBuiltin(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple,
 }
 
 // expectation is the value expect() returns; its matchers judge the actual
-// value.
+// value. not_ gives the same expectation negated.
 type expectation struct {
-	actual starlark.Value
-	label  string
+	actual  starlark.Value
+	label   string
+	negated bool
 }
 
 func (e *expectation) String() string        { return fmt.Sprintf("<expectation %q>", e.label) }
@@ -76,35 +94,80 @@ func (e *expectation) Type() string          { return "expectation" }
 func (e *expectation) Freeze()               {}
 func (e *expectation) Truth() starlark.Bool  { return starlark.True }
 func (e *expectation) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: expectation") }
-func (e *expectation) AttrNames() []string   { return []string{"to_equal"} }
 
-func (e *expectation) Attr(name string) (starlark.Value, error) {
-	if name == "to_equal" {
-		return starlark.NewBuiltin("to_equal", e.toEqual), nil
+func (e *expectation) AttrNames() []string {
+	names := []string{"not_"}
+	for name := range matchers {
+		names = append(names, name)
 	}
-	return nil, nil
+	slices.Sort(names)
+	return names
 }
 
-func (e *expectation) toEqual(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var expected starlark.Value
-	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &expected); err != nil {
-		return nil, err
+func (e *expectation) Attr(name string) (starlark.Value, error) {
+	if name == "not_" {
+		if e.negated {
+			return nil, fmt.Errorf("expectation %q is already negated; use .not_ once", e.label)
+		}
+		return &expectation{actual: e.actual, label: e.label, negated: true}, nil
 	}
-	ok, err := starlark.Equal(e.actual, expected)
+	m, ok := matchers[name]
+	if !ok {
+		return nil, nil
+	}
+	return starlark.NewBuiltin(name, func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var expected starlark.Value
+		if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &expected); err != nil {
+			return nil, err
+		}
+		return e.judge(thread, name, m, expected)
+	}), nil
+}
+
+// judgement is how a matcher judged a value: whether it matched and, for
+// each way the expectation can fail, what to say.
+type judgement struct {
+	matched bool
+	// failed explains why a match failed; negatedFailed explains why a
+	// negated expectation failed, i.e. why the value matched.
+	failed, negatedFailed string
+	paths                 []string
+}
+
+// matcher judges actual against expected. An error means the matcher was
+// misused: an author error, not a failed expectation.
+type matcher func(actual, expected starlark.Value) (judgement, error)
+
+var matchers = map[string]matcher{
+	"to_equal":       toEqual,
+	"to_contain":     toContain,
+	"to_match":       toMatch,
+	"to_be_at_least": bound(syntax.GE, "at least", "less than"),
+	"to_be_at_most":  bound(syntax.LE, "at most", "more than"),
+}
+
+// judge runs a matcher, records the expect event and ends the phase when
+// the expectation does not hold.
+func (e *expectation) judge(thread *starlark.Thread, name string, m matcher, expected starlark.Value) (starlark.Value, error) {
+	v, err := m(e.actual, expected)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	ok := v.matched != e.negated
 	data := &evidence.ExpectData{
 		Label:    e.label,
-		Matcher:  "to_equal",
+		Matcher:  name,
+		Negated:  e.negated,
 		Expected: toGo(expected),
 		Actual:   toGo(e.actual),
 		OK:       ok,
 	}
-	if !ok {
-		data.Message = fmt.Sprintf("expected %s, got %s", expected.String(), e.actual.String())
+	if !ok && e.negated {
+		data.Message = v.negatedFailed
+	} else if !ok {
+		data.Message, data.Paths = v.failed, v.paths
 	}
-	stateOf(thread).rec.Emit(evidence.Expect, data)
+	stateOf(thread).emitWork(thread, evidence.Expect, data)
 	if !ok {
 		return nil, &expectationFailed{label: e.label, message: data.Message}
 	}

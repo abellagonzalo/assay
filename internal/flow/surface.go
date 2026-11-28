@@ -114,7 +114,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	for k, a := range goArgs {
 		recorded[k] = a
 	}
-	seq := st.rec.Emit(evidence.CallStarted, &evidence.CallStartedData{
+	seq := st.emitWork(thread, evidence.CallStarted, &evidence.CallStartedData{
 		Surface: v.s.Name, Type: v.s.Type.Name, Primitive: p.Name, Args: recorded,
 	})
 

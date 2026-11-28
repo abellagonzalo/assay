@@ -162,7 +162,7 @@ def verify(ctx, shell):
 		t.Errorf("unchecked: verdict %q (%s), want pass", unchecked.Verdict, unchecked.Reason)
 	}
 	for _, e := range readEvents(t, res.RunDir) {
-		if e.Step == "Never reached" {
+		if e.Step == "Never reached" && e.Type != evidence.StepNotReached {
 			t.Errorf("checked flow went on after the failed call: %+v", e)
 		}
 		if e.Type == evidence.CallFinished && e.Flow == "checked" {
