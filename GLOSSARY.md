@@ -12,6 +12,14 @@ _Avoid_: Test script, test case, scenario file
 A named, typed channel through which a flow touches the system (terminal, HTTP, SQL), declared logically by the flow and bound concretely by the environment.
 _Avoid_: Driver, adapter, target
 
+**Surface type**:
+The kind of a surface (built-in terminal, HTTP or SQL, or one compiled into a custom binary) that defines its binding fields and the primitives it offers.
+_Avoid_: Driver, plugin, adapter, surface kind
+
+**Primitive**:
+One operation a surface type offers to flows, such as an HTTP `get` or an SQL `execute`; each call of one is recorded as evidence.
+_Avoid_: Method, command, action
+
 **Environment**:
 A named profile (e.g. local, staging) that binds logical surface names to concrete endpoints and their credentials; a flow whose surfaces it does not bind is skipped there.
 _Avoid_: Profile, stage, target
