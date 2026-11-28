@@ -64,6 +64,18 @@ _Avoid_: Teardown, finally, after-hook
 Something a run surfaces for a human to act on that is not a verdict, such as a cleanup that failed and may have left data behind.
 _Avoid_: Warning, issue, note
 
+**Evidence**:
+The engine's own complete record of a run, from which every report is rendered; authors cite it, they never write it.
+_Avoid_: Log, trace, output
+
+**Event**:
+One entry in a run's evidence, numbered in order so that a report or an author can cite it.
+_Avoid_: Record, entry, line
+
+**Report**:
+A human- or tool-readable rendering of a run's evidence (e.g. Markdown, JUnit) that adds nothing the evidence does not hold.
+_Avoid_: Summary, result file
+
 **Verdict**:
 The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (it never ran).
 _Avoid_: Result, status, outcome
