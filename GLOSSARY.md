@@ -28,6 +28,10 @@ _Avoid_: Credential, password, sensitive var
 The checks a run makes before any flow starts (configuration, bindings, flow sources, reachability), reporting every problem at once; if it fails, no flow runs.
 _Avoid_: Validation, dry run, health check
 
+**Problem**:
+One coded, located issue the engine reports so that the author or a human can fix it, whether found before a run or while running a flow.
+_Avoid_: Error, diagnostic, lint message
+
 **Helper**:
 A reviewed, reusable Starlark function in `.assay/helpers/` that performs setup or teardown outside the system under test (e.g. creating a staging customer).
 _Avoid_: Fixture, util, library
@@ -39,6 +43,10 @@ _Avoid_: Fixture, asset, attachment, file
 **Author**:
 Whoever writes a flow — by design an LLM agent, sometimes a human.
 _Avoid_: Generator, writer
+
+**Catalog**:
+The generated, repo-specific reference an author reads before writing a flow: the surfaces, environments, secrets, helpers and resources available to it.
+_Avoid_: Index, manifest, docs
 
 **Run**:
 One execution of one or more flows against one environment, producing evidence and verdicts.
