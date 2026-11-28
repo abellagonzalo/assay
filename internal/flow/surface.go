@@ -1,0 +1,239 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"go.starlark.net/starlark"
+
+	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/surface"
+)
+
+// DefaultCallTimeout is a call's timeout when neither the call nor its
+// binding sets one.
+const DefaultCallTimeout = 30 * time.Second
+
+// Surface is an opened surface a flow's phases can receive.
+type Surface struct {
+	Name     string
+	Type     *surface.Type
+	Config   any
+	Instance surface.Instance
+	// Timeout is the binding's call timeout, or 0 for DefaultCallTimeout.
+	Timeout time.Duration
+}
+
+// surfaceValue is a surface as flows see it: one attribute per primitive.
+type surfaceValue struct{ s *Surface }
+
+var _ starlark.HasAttrs = (*surfaceValue)(nil)
+
+func (v *surfaceValue) String() string {
+	return fmt.Sprintf("<surface %s (%s)>", v.s.Name, v.s.Type.Name)
+}
+func (v *surfaceValue) Type() string         { return v.s.Type.Name }
+func (v *surfaceValue) Freeze()              {}
+func (v *surfaceValue) Truth() starlark.Bool { return starlark.True }
+func (v *surfaceValue) Hash() (uint32, error) {
+	return 0, fmt.Errorf("unhashable type: %s", v.s.Type.Name)
+}
+
+func (v *surfaceValue) AttrNames() []string {
+	var names []string
+	for _, p := range v.s.Type.Primitives {
+		names = append(names, p.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (v *surfaceValue) Attr(name string) (starlark.Value, error) {
+	for i := range v.s.Type.Primitives {
+		p := &v.s.Type.Primitives[i]
+		if p.Name == name {
+			return starlark.NewBuiltin(v.s.Name+"."+p.Name, func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				return v.call(thread, p, args, kwargs)
+			}), nil
+		}
+	}
+	return nil, nil
+}
+
+// callError ends a phase when a surface call fails under check=True, times
+// out or cannot be made.
+type callError struct {
+	verdict evidence.Verdict
+	kind    evidence.ErrorKind
+	msg     string
+}
+
+func (e *callError) Error() string { return e.msg }
+
+// call runs one primitive call through the engine's pipeline: unpack the
+// arguments, record call_started, call with the timeout, record
+// call_finished and classify how the call went.
+func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	name := v.s.Name + "." + p.Name
+	where := thread.CallFrame(1).Pos.String()
+
+	params := append(slices.Clone(p.Params),
+		surface.Param{Name: "check", Kind: surface.Bool},
+		surface.Param{Name: "timeout", Kind: surface.Duration})
+	goArgs, err := unpack(name, params, len(p.Params), args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	check := true
+	if c, ok := goArgs["check"].(bool); ok {
+		check = c
+	}
+	timeout := DefaultCallTimeout
+	if v.s.Timeout > 0 {
+		timeout = v.s.Timeout
+	}
+	if d, ok := goArgs["timeout"].(time.Duration); ok {
+		if d <= 0 {
+			return nil, fmt.Errorf("%s: timeout must be positive, got %s", name, d)
+		}
+		timeout = d
+	}
+	delete(goArgs, "check")
+	delete(goArgs, "timeout")
+	if p.Check != nil {
+		if err := p.Check(v.s.Config); err != nil {
+			return nil, &callError{evidence.VerdictError, evidence.KindAuthor, fmt.Sprintf("%s: %s cannot be used with this binding: %v", where, name, err)}
+		}
+	}
+
+	st := stateOf(thread)
+	recorded := map[string]any{"check": check, "timeout": timeout.String()}
+	for k, a := range goArgs {
+		recorded[k] = a
+	}
+	seq := st.rec.Emit(evidence.CallStarted, &evidence.CallStartedData{
+		Surface: v.s.Name, Type: v.s.Type.Name, Primitive: p.Name, Args: recorded,
+	})
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(st.ctx, timeout)
+	defer cancel()
+	c := surface.NewCall(ctx, v.s.Instance, goArgs)
+	result, err := p.Func(c)
+	// Only the call's own deadline is a call-scope timeout; the run's
+	// context ending is not.
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && st.ctx.Err() == nil
+
+	finished := &evidence.CallFinishedData{Call: seq, Detail: c.Detail()}
+	var serr *surface.Error
+	switch {
+	case err == nil:
+		finished.Result = toEvidence(result)
+	case timedOut:
+		finished.Error = fmt.Sprintf("call timeout: did not finish within %s", timeout)
+	case errors.As(err, &serr) && serr.Class == surface.ClassProtocol:
+		finished.Result = toEvidence(serr.Result)
+		finished.Error = serr.Error()
+	default:
+		finished.Error = err.Error()
+	}
+	st.rec.Finish(evidence.CallFinished, start, finished)
+
+	switch {
+	case err == nil:
+		return toStarlark(result), nil
+	case timedOut:
+		return nil, &callError{evidence.VerdictError, evidence.KindEnvironment,
+			fmt.Sprintf("%s: %s: timeout (scope: call): did not finish within %s", where, name, timeout)}
+	}
+	return classifyCall(where, name, err, check)
+}
+
+// classifyCall maps a failed call's error to what the flow sees: the result,
+// under check=False for a protocol error, or an error that ends the phase.
+func classifyCall(where, name string, err error, check bool) (starlark.Value, error) {
+	var serr *surface.Error
+	if !errors.As(err, &serr) {
+		// An unclassified error is treated as a transport failure.
+		return nil, &callError{evidence.VerdictError, evidence.KindEnvironment, fmt.Sprintf("%s: %s: %v", where, name, err)}
+	}
+	switch serr.Class {
+	case surface.ClassProtocol:
+		if !check {
+			return toStarlark(serr.Result), nil
+		}
+		return nil, &callError{evidence.VerdictFail, "", fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
+	case surface.ClassAuthor:
+		return nil, &callError{evidence.VerdictError, evidence.KindAuthor, fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
+	default:
+		return nil, &callError{evidence.VerdictError, evidence.KindEnvironment, fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
+	}
+}
+
+// objectValue is a result object, such as a CommandResult, as flows see it.
+type objectValue struct{ v surface.Value }
+
+var _ starlark.HasAttrs = (*objectValue)(nil)
+
+func (o *objectValue) String() string {
+	return fmt.Sprintf("%s(%s)", o.v.Object.Name, starlarkFields(o.v))
+}
+func (o *objectValue) Type() string         { return o.v.Object.Name }
+func (o *objectValue) Freeze()              {}
+func (o *objectValue) Truth() starlark.Bool { return starlark.True }
+func (o *objectValue) Hash() (uint32, error) {
+	return 0, fmt.Errorf("unhashable type: %s", o.v.Object.Name)
+}
+
+func (o *objectValue) AttrNames() []string {
+	var names []string
+	for _, f := range o.v.Object.Fields {
+		names = append(names, f.Name)
+	}
+	for _, m := range o.v.Object.Methods {
+		names = append(names, m.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (o *objectValue) Attr(name string) (starlark.Value, error) {
+	for _, f := range o.v.Object.Fields {
+		if f.Name == name {
+			return toStarlark(o.v.Fields[name]), nil
+		}
+	}
+	for i := range o.v.Object.Methods {
+		m := &o.v.Object.Methods[i]
+		if m.Name != name {
+			continue
+		}
+		full := o.v.Object.Name + "." + m.Name
+		return starlark.NewBuiltin(full, func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			goArgs, err := unpack(full, m.Params, len(m.Params), args, kwargs)
+			if err != nil {
+				return nil, err
+			}
+			res, err := m.Func(o.v, goArgs)
+			if err != nil {
+				return classifyCall(thread.CallFrame(1).Pos.String(), full, err, true)
+			}
+			return toStarlark(res), nil
+		}), nil
+	}
+	return nil, nil
+}
+
+func starlarkFields(v surface.Value) string {
+	var out []byte
+	for i, f := range v.Object.Fields {
+		if i > 0 {
+			out = append(out, ", "...)
+		}
+		out = fmt.Appendf(out, "%s=%s", f.Name, toStarlark(v.Fields[f.Name]).String())
+	}
+	return string(out)
+}

@@ -1,0 +1,164 @@
+// Package surface is the extension point for surface types. A surface type
+// declares its config, how to open it per run, and the primitives it offers
+// flows; the engine does everything else (Starlark conversion, check= and
+// timeout=, call events) the same way for every surface type. The built-in
+// surface types under surfaces/ use only this package.
+package surface
+
+import (
+	"context"
+	"io"
+)
+
+// Type is a surface type, such as terminal or http.
+type Type struct {
+	// Name is the type name config uses: `surfaces: {x: {type: <Name>}}`.
+	Name string
+	// Version is the surface type's own version.
+	Version string
+	// Config is a zero value of the struct a binding decodes into. Its fields
+	// are tagged `assay:"<key>[,required]"`, with optional `desc:"…"` and
+	// `default:"…"` tags. Supported field types are string, bool, int,
+	// float64, time.Duration, []string and map[string]string. Keys the
+	// struct does not declare are config errors.
+	Config any
+	// Open opens the surface for one run, for a binding whose config has been
+	// merged and decoded.
+	Open func(ctx context.Context, b Binding) (Instance, error)
+	// Primitives are the operations the surface type offers flows.
+	Primitives []Primitive
+}
+
+// Binding is what Open receives: how the selected environment reaches one
+// surface.
+type Binding struct {
+	// Surface is the surface's name in config, e.g. "shell".
+	Surface string
+	// Root is the repo root, the directory holding .assay/.
+	Root string
+	// Config is the decoded config, a value of the Type's Config struct type.
+	Config any
+}
+
+// Instance is an opened surface. It lives for one run.
+type Instance interface {
+	// Ping checks that the surface is reachable.
+	Ping(ctx context.Context) error
+	io.Closer
+}
+
+// Primitive is one operation a surface type offers flows, such as
+// terminal's run. The engine adds check= and timeout= to every primitive;
+// Params must not declare them.
+type Primitive struct {
+	Name   string
+	Params []Param
+	// Returns is the object the primitive returns, or nil when it returns a
+	// plain value.
+	Returns *Object
+	// Func performs one call.
+	Func func(c *Call) (any, error)
+	// Check, if set, reports why this primitive cannot be used with a
+	// binding's config (e.g. a write on a read-only binding).
+	Check func(cfg any) error
+	// Summary, if set, gives the one-line form of a call for reports.
+	Summary func(args map[string]any, result any) string
+}
+
+// Kind is the set of value kinds a parameter or field accepts. Kinds combine
+// with |, e.g. String|List.
+type Kind uint
+
+// The value kinds. Values reach a primitive as these Go types: String
+// string, Int int64, Float float64, Bool bool, Bytes []byte, List []any,
+// Map map[string]any, Duration time.Duration.
+const (
+	String Kind = 1 << iota
+	Int
+	Float
+	Bool
+	Bytes
+	List
+	Map
+	Duration
+
+	Any = String | Int | Float | Bool | Bytes | List | Map | Duration
+)
+
+// Param is one parameter of a primitive or method. Parameters may be passed
+// positionally in declaration order or by name.
+type Param struct {
+	Name     string
+	Kind     Kind
+	Required bool
+	Desc     string
+}
+
+// Field is one field of an Object.
+type Field struct {
+	Name string
+	Kind Kind
+	Desc string
+}
+
+// Method is a method of an Object, e.g. CommandResult.json(). Its errors are
+// classified like a primitive's under check=True.
+type Method struct {
+	Name   string
+	Params []Param
+	Desc   string
+	Func   func(self Value, args map[string]any) (any, error)
+}
+
+// Object declares a result shape: named fields plus methods.
+type Object struct {
+	Name    string
+	Fields  []Field
+	Methods []Method
+}
+
+// New makes a value of the object from its fields.
+func (o *Object) New(fields map[string]any) Value {
+	return Value{Object: o, Fields: fields}
+}
+
+// Value is a result object a primitive returns.
+type Value struct {
+	Object *Object
+	Fields map[string]any
+}
+
+// Call is one call of a primitive.
+type Call struct {
+	ctx      context.Context
+	instance Instance
+	args     map[string]any
+	detail   map[string]any
+}
+
+// NewCall makes a call. The engine makes calls; surface types only receive
+// them.
+func NewCall(ctx context.Context, instance Instance, args map[string]any) *Call {
+	return &Call{ctx: ctx, instance: instance, args: args}
+}
+
+// Context carries the call's deadline (its timeout=) and cancellation.
+func (c *Call) Context() context.Context { return c.ctx }
+
+// Instance is the opened surface the call is made on.
+func (c *Call) Instance() Instance { return c.instance }
+
+// Arg returns the argument for a parameter, or nil when it was not given.
+func (c *Call) Arg(name string) any { return c.args[name] }
+
+// Record adds exchange detail to the call's evidence, such as the argv or
+// the resolved URL actually used.
+func (c *Call) Record(key string, value any) {
+	if c.detail == nil {
+		c.detail = map[string]any{}
+	}
+	c.detail[key] = value
+}
+
+// Detail returns what Record added.
+func (c *Call) Detail() map[string]any { return c.detail }

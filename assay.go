@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"github.com/abellagonzalo/assay/internal/config"
 	"github.com/abellagonzalo/assay/internal/flow"
 	"github.com/abellagonzalo/assay/internal/record"
+	"github.com/abellagonzalo/assay/surface"
+	"github.com/abellagonzalo/assay/surfaces/terminal"
 )
 
 // DirName is the name of the project directory, found by walking up from the
@@ -44,6 +47,30 @@ const (
 	VerdictSkipped = evidence.VerdictSkipped
 )
 
+// ErrorKind says who can fix an error verdict.
+type ErrorKind = evidence.ErrorKind
+
+// The error kinds.
+const (
+	KindAuthor      = evidence.KindAuthor
+	KindEnvironment = evidence.KindEnvironment
+)
+
+// EnvVar names the environment variable that selects the environment when
+// RunOptions.Env is empty.
+const EnvVar = "ASSAY_ENV"
+
+// ErrNoEnvironment is returned by Run when no environment is selected: not
+// by RunOptions.Env, ASSAY_ENV or defaults.environment.
+var ErrNoEnvironment = errors.New("no environment selected")
+
+// ErrUnknownEnvironment is returned by Run when the selected environment is
+// not in the config.
+var ErrUnknownEnvironment = errors.New("unknown environment")
+
+// builtinTypes are the surface types every project has.
+var builtinTypes = []*surface.Type{&terminal.Type}
+
 // ErrNoProject is returned by Open when no .assay/ directory is found.
 var ErrNoProject = errors.New("no " + DirName + " directory found")
 
@@ -66,7 +93,7 @@ func Open(dir string) (*Project, error) {
 	}
 	for d := abs; ; d = filepath.Dir(d) {
 		if info, err := os.Stat(filepath.Join(d, DirName)); err == nil && info.IsDir() {
-			cfg, err := config.Load(filepath.Join(d, DirName))
+			cfg, err := config.Load(filepath.Join(d, DirName), builtinTypes)
 			if err != nil {
 				return nil, err
 			}
@@ -83,6 +110,9 @@ func (p *Project) Root() string { return p.root }
 
 // RunOptions configures a run.
 type RunOptions struct {
+	// Env is the environment to run against. Empty means the ASSAY_ENV
+	// variable, then defaults.environment from the config.
+	Env string
 	// Flows are the ids of the flows to run, e.g. "orders/refund_paid".
 	// Empty means every flow.
 	Flows []string
@@ -92,25 +122,35 @@ type RunOptions struct {
 
 // RunResult is what a run produced.
 type RunResult struct {
-	RunID   string
+	RunID string
+	// Env is the environment the run ran against.
+	Env     string
 	Outcome Outcome
 	Flows   []FlowVerdict
 	// RunDir is the run directory holding the evidence.
 	RunDir string
 }
 
-// FlowVerdict is one flow's verdict. Reason explains any verdict but pass.
+// FlowVerdict is one flow's verdict. Reason explains any verdict but pass,
+// and Kind says who can fix an error.
 type FlowVerdict struct {
 	ID      string
 	Verdict Verdict
 	Reason  string
+	Kind    ErrorKind
 }
 
-// Run runs the selected flows sequentially, each in isolation, and records
-// the run's evidence. It returns an error, and runs nothing, if a flow does
-// not exist or cannot be loaded.
+// Run runs the selected flows sequentially, each in isolation, against the
+// selected environment, and records the run's evidence. A flow that uses a
+// surface the environment does not bind is skipped. Run returns an error,
+// and runs nothing, if a flow does not exist or cannot be loaded, or if no
+// known environment is selected.
 func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	flows, err := p.load(opts.Flows)
+	if err != nil {
+		return nil, err
+	}
+	env, err := p.environment(opts.Env)
 	if err != nil {
 		return nil, err
 	}
@@ -128,18 +168,26 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	for i, f := range flows {
 		ids[i] = f.ID
 	}
-	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{Schema: evidence.SchemaVersion, RunID: runID, Flows: ids})
+	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{Schema: evidence.SchemaVersion, RunID: runID, Env: env, Flows: ids})
 
-	res := &RunResult{RunID: runID, Outcome: OutcomeCompleted, RunDir: runDir}
+	opened := p.openSurfaces(ctx, env, flows)
+	defer opened.close()
+
+	res := &RunResult{RunID: runID, Env: env, Outcome: OutcomeCompleted, RunDir: runDir}
 	for _, f := range flows {
 		rec.Flow = f.ID
 		flowStart := time.Now()
 		rec.Emit(evidence.FlowStarted, &evidence.FlowStartedData{Description: f.Description})
-		verdict, reason := f.Run(rec)
-		rec.Finish(evidence.FlowFinished, flowStart, &evidence.FlowFinishedData{Verdict: verdict, Reason: reason})
+		v := FlowVerdict{ID: f.ID}
+		if surfaces, blocked := opened.forFlow(f, env); blocked != nil {
+			v = *blocked
+		} else {
+			v.Verdict, v.Reason, v.Kind = f.Run(ctx, rec, surfaces)
+		}
+		rec.Finish(evidence.FlowFinished, flowStart, &evidence.FlowFinishedData{Verdict: v.Verdict, Reason: v.Reason, Kind: v.Kind})
 		rec.Flow = ""
 		rec.Sync()
-		res.Flows = append(res.Flows, FlowVerdict{ID: f.ID, Verdict: verdict, Reason: reason})
+		res.Flows = append(res.Flows, v)
 	}
 
 	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome})
@@ -148,6 +196,92 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		return res, fmt.Errorf("writing evidence: %w", err)
 	}
 	return res, nil
+}
+
+// environment picks the run's environment: opt, then ASSAY_ENV, then
+// defaults.environment. A config without environments needs none.
+func (p *Project) environment(opt string) (string, error) {
+	env := opt
+	if env == "" {
+		env = os.Getenv(EnvVar)
+	}
+	if env == "" {
+		env = p.cfg.DefaultEnvironment
+	}
+	if env == "" {
+		if len(p.cfg.Environments) == 0 {
+			return "", nil
+		}
+		return "", fmt.Errorf("%w: pass --env, set %s or set defaults.environment; environments are %s",
+			ErrNoEnvironment, EnvVar, strings.Join(slices.Sorted(maps.Keys(p.cfg.Environments)), ", "))
+	}
+	if _, ok := p.cfg.Environments[env]; !ok {
+		return "", fmt.Errorf("%w %q; environments are %s",
+			ErrUnknownEnvironment, env, strings.Join(slices.Sorted(maps.Keys(p.cfg.Environments)), ", "))
+	}
+	return env, nil
+}
+
+// openedSurfaces are the surfaces opened for a run, and why any could not
+// be opened.
+type openedSurfaces struct {
+	surfaces map[string]*flow.Surface
+	failed   map[string]string
+}
+
+// openSurfaces opens, for the run, every surface the flows use that env
+// binds.
+func (p *Project) openSurfaces(ctx context.Context, env string, flows []*flow.Flow) *openedSurfaces {
+	o := &openedSurfaces{surfaces: map[string]*flow.Surface{}, failed: map[string]string{}}
+	bindings := p.cfg.Environments[env]
+	for _, f := range flows {
+		for _, name := range f.Surfaces {
+			b, bound := bindings[name]
+			if !bound || o.surfaces[name] != nil || o.failed[name] != "" {
+				continue
+			}
+			t := b.Surface.Type
+			inst, err := t.Open(ctx, surface.Binding{Surface: name, Root: p.root, Config: b.Config})
+			if err == nil {
+				if err = inst.Ping(ctx); err != nil {
+					_ = inst.Close()
+				}
+			}
+			if err != nil {
+				o.failed[name] = fmt.Sprintf("surface %q (%s) could not be opened: %v", name, t.Name, err)
+				continue
+			}
+			o.surfaces[name] = &flow.Surface{Name: name, Type: t, Config: b.Config, Instance: inst, Timeout: b.Timeout}
+		}
+	}
+	return o
+}
+
+// forFlow gives the surfaces f uses or, when it cannot run, its verdict:
+// skipped for an unbound surface, error for one that could not be opened.
+func (o *openedSurfaces) forFlow(f *flow.Flow, env string) (map[string]*flow.Surface, *FlowVerdict) {
+	out := map[string]*flow.Surface{}
+	for _, name := range f.Surfaces {
+		if reason := o.failed[name]; reason != "" {
+			return nil, &FlowVerdict{ID: f.ID, Verdict: VerdictError, Reason: reason, Kind: KindEnvironment}
+		}
+		s := o.surfaces[name]
+		if s == nil {
+			reason := fmt.Sprintf("surface %q is not bound in environment %q", name, env)
+			if env == "" {
+				reason = fmt.Sprintf("surface %q is not bound: no environment is configured", name)
+			}
+			return nil, &FlowVerdict{ID: f.ID, Verdict: VerdictSkipped, Reason: reason}
+		}
+		out[name] = s
+	}
+	return out, nil
+}
+
+func (o *openedSurfaces) close() {
+	for _, s := range o.surfaces {
+		_ = s.Instance.Close()
+	}
 }
 
 // load finds the selected flows and loads them all, reporting every flow
@@ -182,6 +316,12 @@ func (p *Project) load(selected []string) ([]*flow.Flow, error) {
 		if err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		for _, name := range f.Surfaces {
+			if _, ok := p.cfg.Surfaces[name]; !ok {
+				errs = append(errs, fmt.Errorf("%s: verify parameter %q names no surface declared in config; declared surfaces are %s",
+					f.Path, name, strings.Join(slices.Sorted(maps.Keys(p.cfg.Surfaces)), ", ")))
+			}
 		}
 		flows = append(flows, f)
 	}

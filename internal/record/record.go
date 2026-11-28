@@ -33,9 +33,10 @@ func Create(runDir string, onEvent func(evidence.Event)) (*Recorder, error) {
 	return &Recorder{f: f, onEvent: onEvent}, nil
 }
 
-// Emit records an event of type t with the current context.
-func (r *Recorder) Emit(t evidence.Type, payload any) {
-	r.write(evidence.Event{Type: t, Payload: payload})
+// Emit records an event of type t with the current context and returns its
+// seq.
+func (r *Recorder) Emit(t evidence.Type, payload any) int64 {
+	return r.write(evidence.Event{Type: t, Payload: payload})
 }
 
 // Finish records a *_finished event whose matching *_started happened at
@@ -45,7 +46,7 @@ func (r *Recorder) Finish(t evidence.Type, start time.Time, payload any) {
 	r.write(evidence.Event{Type: t, DurationMS: &ms, Payload: payload})
 }
 
-func (r *Recorder) write(e evidence.Event) {
+func (r *Recorder) write(e evidence.Event) int64 {
 	r.seq++
 	e.Seq = r.seq
 	e.TS = time.Now().UTC()
@@ -60,6 +61,7 @@ func (r *Recorder) write(e evidence.Event) {
 	if r.onEvent != nil {
 		r.onEvent(e)
 	}
+	return e.Seq
 }
 
 // Sync flushes written events to stable storage.

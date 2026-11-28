@@ -35,6 +35,8 @@ const (
 	StepStarted   Type = "step_started"
 	StepFinished  Type = "step_finished"
 	Expect        Type = "expect"
+	CallStarted   Type = "call_started"
+	CallFinished  Type = "call_finished"
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -46,6 +48,16 @@ const (
 	VerdictFail    Verdict = "fail"
 	VerdictError   Verdict = "error"
 	VerdictSkipped Verdict = "skipped"
+)
+
+// ErrorKind says who can fix an error verdict: the author (fix the flow) or
+// a human with access to the environment.
+type ErrorKind string
+
+// The error kinds.
+const (
+	KindAuthor      ErrorKind = "author"
+	KindEnvironment ErrorKind = "environment"
 )
 
 // Outcome is how a run ended.
@@ -75,6 +87,7 @@ type Event struct {
 type RunStartedData struct {
 	Schema int      `json:"schema"`
 	RunID  string   `json:"run_id"`
+	Env    string   `json:"env,omitempty"`
 	Flows  []string `json:"flows"`
 }
 
@@ -91,8 +104,30 @@ type FlowStartedData struct {
 // FlowFinishedData is the payload of a flow_finished event. Reason explains
 // a verdict other than pass.
 type FlowFinishedData struct {
-	Verdict Verdict `json:"verdict"`
-	Reason  string  `json:"reason,omitempty"`
+	Verdict Verdict   `json:"verdict"`
+	Reason  string    `json:"reason,omitempty"`
+	Kind    ErrorKind `json:"kind,omitempty"` // set for error verdicts
+}
+
+// CallStartedData is the payload of a call_started event: one call of a
+// surface's primitive, with the arguments the flow passed.
+type CallStartedData struct {
+	Surface   string         `json:"surface"`
+	Type      string         `json:"surface_type"`
+	Primitive string         `json:"primitive"`
+	Args      map[string]any `json:"args"`
+}
+
+// CallFinishedData is the payload of a call_finished event. Call is the seq
+// of its call_started. Result is the value the call returned, also when it
+// failed with a protocol error. Detail is exchange detail the surface type
+// recorded, such as the argv actually run. Error describes a call that did
+// not succeed.
+type CallFinishedData struct {
+	Call   int64          `json:"call"`
+	Result any            `json:"result,omitempty"`
+	Detail map[string]any `json:"detail,omitempty"`
+	Error  string         `json:"error,omitempty"`
 }
 
 // ExpectData is the payload of an expect event: one expectation, the value
@@ -118,6 +153,10 @@ func newPayload(t Type) any {
 		return &FlowFinishedData{}
 	case Expect:
 		return &ExpectData{}
+	case CallStarted:
+		return &CallStartedData{}
+	case CallFinished:
+		return &CallFinishedData{}
 	}
 	return nil
 }

@@ -26,7 +26,10 @@ const (
 const usage = `usage: assay <command> [arguments]
 
 commands:
-  run [flow...]   run flows (all when none are given) and record their evidence
+  run [--env <env>] [flow...]
+                  run flows (all when none are given) against an environment
+                  (default: $ASSAY_ENV, then defaults.environment) and record
+                  their evidence
 `
 
 // Main runs the assay command line with os.Args and exits the process.
@@ -53,7 +56,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assay run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, "usage: assay run [flow...]\n") }
+	env := fs.String("env", "", "the environment to run against (default: $ASSAY_ENV, then defaults.environment)")
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "usage: assay run [--env <env>] [flow...]\n")
+		fs.PrintDefaults()
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
@@ -72,6 +79,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		return ExitPreflight
 	}
 	res, err := p.Run(context.Background(), assay.RunOptions{
+		Env:     *env,
 		Flows:   fs.Args(),
 		OnEvent: func(e evidence.Event) { live(stderr, e) },
 	})
@@ -117,8 +125,12 @@ func summarize(w io.Writer, root string, res *assay.RunResult) {
 	if rel, err := filepath.Rel(root, dir); err == nil {
 		dir = rel
 	}
-	fmt.Fprintf(w, "run %s %s: %d pass, %d fail, %d error (%s)\n", res.RunID, res.Outcome,
-		counts[assay.VerdictPass], counts[assay.VerdictFail], counts[assay.VerdictError], dir)
+	env := res.Env
+	if env == "" {
+		env = "no environment"
+	}
+	fmt.Fprintf(w, "run %s %s against %s: %d pass, %d fail, %d error, %d skipped (%s)\n", res.RunID, res.Outcome, env,
+		counts[assay.VerdictPass], counts[assay.VerdictFail], counts[assay.VerdictError], counts[assay.VerdictSkipped], dir)
 }
 
 // exitCode gives the most severe code the run's verdicts call for.

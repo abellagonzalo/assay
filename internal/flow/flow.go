@@ -3,6 +3,7 @@
 package flow
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -29,7 +30,9 @@ type Flow struct {
 	ID          string
 	Path        string
 	Description string
-	prog        *starlark.Program
+	// Surfaces are the surfaces verify declares, by parameter name, in order.
+	Surfaces []string
+	prog     *starlark.Program
 }
 
 // Load parses and compiles the flow file at path. It rejects files without a
@@ -47,11 +50,42 @@ func Load(id, path string) (*Flow, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: flow %s has no module docstring; start the file with a \"\"\"…\"\"\" string that describes what the flow checks", path, id)
 	}
+	surfaces, err := phaseSurfaces(f, "verify")
+	if err != nil {
+		return nil, err
+	}
 	prog, err := starlark.FileProgram(f, predeclared.Has)
 	if err != nil {
 		return nil, err
 	}
-	return &Flow{ID: id, Path: path, Description: desc, prog: prog}, nil
+	return &Flow{ID: id, Path: path, Description: desc, Surfaces: surfaces, prog: prog}, nil
+}
+
+// phaseSurfaces reads the surfaces a phase declares: the plain parameters
+// after ctx in its def.
+func phaseSurfaces(f *syntax.File, phase string) ([]string, error) {
+	for _, stmt := range f.Stmts {
+		def, ok := stmt.(*syntax.DefStmt)
+		if !ok || def.Name.Name != phase {
+			continue
+		}
+		if len(def.Params) == 0 {
+			return nil, fmt.Errorf("%s: %s must take ctx as its first parameter", def.Def, phase)
+		}
+		var names []string
+		for i, p := range def.Params {
+			id, ok := p.(*syntax.Ident)
+			if !ok {
+				start, _ := p.Span()
+				return nil, fmt.Errorf("%s: %s parameters must be plain names (ctx, then the surfaces it uses), without defaults, * or **", start, phase)
+			}
+			if i > 0 {
+				names = append(names, id.Name)
+			}
+		}
+		return names, nil
+	}
+	return nil, nil
 }
 
 // docstring returns the module docstring: a string literal as the file's
@@ -72,10 +106,12 @@ func docstring(f *syntax.File) (string, bool) {
 	return s, s != ""
 }
 
-// Run executes the flow, recording its phases, steps and expectations, and
-// returns its verdict and, unless it passed, the reason.
-func (fl *Flow) Run(rec *record.Recorder) (evidence.Verdict, string) {
-	st := &state{rec: rec}
+// Run executes the flow, recording its phases, steps, calls and
+// expectations, and returns its verdict and, unless it passed, the reason
+// and the error kind. surfaces holds an opened surface for each name in
+// fl.Surfaces.
+func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, surfaces map[string]*Surface) (evidence.Verdict, string, evidence.ErrorKind) {
+	st := &state{ctx: ctx, rec: rec}
 	thread := &starlark.Thread{Name: fl.ID}
 	thread.SetMaxExecutionSteps(maxExecutionSteps)
 	thread.SetLocal(stateKey, st)
@@ -86,42 +122,48 @@ func (fl *Flow) Run(rec *record.Recorder) (evidence.Verdict, string) {
 	}
 	verify, ok := globals["verify"].(*starlark.Function)
 	if !ok {
-		return evidence.VerdictError, fmt.Sprintf("%s: flow must define verify(ctx)", fl.Path)
+		return evidence.VerdictError, fmt.Sprintf("%s: flow must define verify(ctx, <surfaces…>)", fl.Path), evidence.KindAuthor
 	}
-	if verify.NumParams() != 1 || verify.HasVarargs() || verify.HasKwargs() {
-		return evidence.VerdictError, fmt.Sprintf("%s: verify must take exactly one parameter, ctx", verify.Position())
+	args := starlark.Tuple{&ctxValue{st: st}}
+	for _, name := range fl.Surfaces {
+		args = append(args, &surfaceValue{s: surfaces[name]})
 	}
 
 	rec.Phase = "verify"
 	start := time.Now()
 	rec.Emit(evidence.PhaseStarted, nil)
-	_, err = starlark.Call(thread, verify, starlark.Tuple{&ctxValue{st: st}}, nil)
+	_, err = starlark.Call(thread, verify, args, nil)
 	st.closeStep()
 	rec.Finish(evidence.PhaseFinished, start, nil)
 	rec.Phase = ""
 	if err != nil {
 		return classify(err)
 	}
-	return evidence.VerdictPass, ""
+	return evidence.VerdictPass, "", ""
 }
 
 // classify maps an error that ended a phase to a verdict.
-func classify(err error) (evidence.Verdict, string) {
+func classify(err error) (evidence.Verdict, string, evidence.ErrorKind) {
 	var failed *expectationFailed
 	if errors.As(err, &failed) {
-		return evidence.VerdictFail, failed.Error()
+		return evidence.VerdictFail, failed.Error(), ""
+	}
+	var call *callError
+	if errors.As(err, &call) {
+		return call.verdict, call.msg, call.kind
 	}
 	var evalErr *starlark.EvalError
 	if errors.As(err, &evalErr) {
-		return evidence.VerdictError, evalErr.Backtrace()
+		return evidence.VerdictError, evalErr.Backtrace(), evidence.KindAuthor
 	}
-	return evidence.VerdictError, err.Error()
+	return evidence.VerdictError, err.Error(), evidence.KindAuthor
 }
 
 const stateKey = "assay.flow.state"
 
 // state is the per-flow run state the builtins share.
 type state struct {
+	ctx       context.Context
 	rec       *record.Recorder
 	stepStart time.Time
 }

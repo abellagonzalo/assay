@@ -143,3 +143,47 @@ func TestUsageErrorsExit64(t *testing.T) {
 		})
 	}
 }
+
+const envConfig = `version: 1
+surfaces:
+  shell: { type: terminal }
+environments:
+  local:
+    shell: { env: { WHERE: local } }
+  staging:
+    shell: { env: { WHERE: staging } }
+`
+
+const whereFlow = `"""Runs in staging."""
+
+def verify(ctx, shell):
+    ctx.step("Where")
+    expect(shell.run("printf %s $WHERE").stdout, "where").to_equal("staging")
+`
+
+func TestRunEnvSelectsTheEnvironment(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":      envConfig,
+		".assay/flows/where.star": whereFlow,
+	})
+
+	if r := assay(t, root, "run", "--env", "staging"); r.code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	if r := assay(t, root, "run", "--env", "local"); r.code != 1 {
+		t.Fatalf("exit %d, want 1\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestRunWithoutAnEnvironmentExitsThree(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":      envConfig,
+		".assay/flows/where.star": whereFlow,
+	})
+
+	r := assay(t, root, "run")
+
+	if r.code != 3 || !strings.Contains(r.stderr, "--env") {
+		t.Fatalf("exit %d, want 3 with a hint naming --env\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}
