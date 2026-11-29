@@ -36,6 +36,12 @@ const (
 	defaultPollInterval = time.Second
 )
 
+// minAttempt is the least time left a poll starts an attempt with, even
+// when its attempts so far were quicker: a call's duration varies by a few
+// milliseconds, and the calls inside a poll get its remaining time in
+// whole milliseconds.
+const minAttempt = 10 * time.Millisecond
+
 // durationArg unpacks a duration given as a number of seconds (int or
 // float), a duration string such as "5s" or a time.duration. Starlark's
 // own unpacking rejects ints where it wants floats.
@@ -59,7 +65,9 @@ func (d *durationArg) Unpack(v starlark.Value) error {
 // it calls fn until pred judges what fn returned true, waiting interval
 // between attempts, for at most timeout. Each attempt is recorded as a
 // poll_attempt event; the events made during it carry its number. The
-// surface calls fn makes run with at most the poll's remaining time.
+// surface calls fn makes run with at most the poll's remaining time, and
+// the poll starts no attempt with less time left than its longest attempt
+// so far took, so its last attempt is not one cut short by its own end.
 //
 // A protocol or transport failure inside fn is a non-match. A poll that
 // runs out ends the flow with fail, citing its last attempt; with
@@ -114,9 +122,11 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 		st.polls = st.polls[:len(st.polls)-1]
 		st.rec.Attempt = outer
 	}()
+	longest := minAttempt
 	for n := 1; ; n++ {
 		st.rec.Attempt = n
 		active.calls = nil
+		began := time.Now()
 		a, err := p.attempt(thread)
 		if err != nil {
 			st.rec.Attempt = outer
@@ -136,7 +146,9 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 			finish(evidence.PollMatched)
 			return p.result(a, n), nil
 		}
-		if time.Now().Add(p.interval).After(active.ends) {
+		// No attempt starts with less time left than the longest so far.
+		longest = max(longest, time.Since(began))
+		if time.Now().Add(p.interval + longest).After(active.ends) {
 			finish(evidence.PollExhausted)
 			if !p.check {
 				return p.result(a, n), nil

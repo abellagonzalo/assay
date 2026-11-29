@@ -108,7 +108,7 @@ func TestExhaustedPollWithCheckFalseReturnsWhatHappened(t *testing.T) {
 
 def verify(ctx):
     ctx.step("Wait")
-    r = poll(lambda: "pending", until = lambda s: s == "ready", timeout = 0.02, interval = 0.01, check = False)
+    r = poll(lambda: "pending", until = lambda s: s == "ready", timeout = 0.05, interval = 0.01, check = False)
     expect(r.matched, "matched").to_equal(False)
     expect(r.value, "value").to_equal("pending")
     expect(r.attempts, "attempts").to_be_at_least(2)
@@ -491,5 +491,48 @@ def verify(ctx, db):
 	_, _, attempts := pollEvents(t, readEvents(t, res.RunDir))
 	if d := attempts[0].Payload.(*evidence.PollAttemptData); !strings.Contains(d.Value, `error={"code": "42P01"`) {
 		t.Errorf("attempt 1 value = %q, want it to give the statement's error", d.Value)
+	}
+}
+
+func TestExhaustedSQLPollCitesTheStatementsErrorNotAnAttemptCutShort(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": sqlConfig(postgresDB(t, ""), ""), "flows/flow.star": `"""The table never appears."""
+
+def verify(ctx, db):
+    ctx.step("Wait")
+    poll(lambda: db.query("SELECT * FROM not_there", check = False), until = lambda r: r.error == None, timeout = "50ms", interval = "10ms")
+`})
+	for range 5 {
+		res := runWith(t, root, assay.RunOptions{})
+		v := flowVerdict(t, res)
+		if v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, `"42P01"`) {
+			t.Fatalf("verdict = %q (%s), want fail citing the 42P01 error", v.Verdict, v.Reason)
+		}
+		_, finished, _ := pollEvents(t, readEvents(t, res.RunDir))
+		if fd := finished.Payload.(*evidence.PollFinishedData); !strings.Contains(fd.Value, `"42P01"`) {
+			t.Fatalf("poll_finished.value = %q, want the 42P01 error", fd.Value)
+		}
+	}
+}
+
+func TestPollStartsNoAttemptWithLessTimeLeftThanItsLongestAttemptTook(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": terminalConfig, "flows/flow.star": `"""The command is slow and never succeeds."""
+
+def verify(ctx, shell):
+    ctx.step("Wait")
+    poll(lambda: shell.run("sleep 0.1; echo not yet; exit 3"), until = lambda r: False, timeout = "300ms", interval = "10ms")
+`})
+	res := runWith(t, root, assay.RunOptions{})
+	v := flowVerdict(t, res)
+	if v.Verdict != assay.VerdictFail || strings.Contains(v.Reason, "timeout") || !strings.Contains(v.Reason, "exit") {
+		t.Fatalf("verdict = %q (%s), want fail citing the command's exit, not a timeout", v.Verdict, v.Reason)
+	}
+	_, finished, attempts := pollEvents(t, readEvents(t, res.RunDir))
+	for i, e := range attempts {
+		if d := e.Payload.(*evidence.PollAttemptData); strings.Contains(d.Failure, "timeout") {
+			t.Errorf("attempt %d = %+v, want none cut short by the poll's end", i+1, d)
+		}
+	}
+	if fd := finished.Payload.(*evidence.PollFinishedData); fd.Attempts != len(attempts) {
+		t.Errorf("poll_finished = %+v after %d recorded attempts", fd, len(attempts))
 	}
 }
