@@ -191,16 +191,40 @@ func docstring(f *syntax.File) (string, bool) {
 	return s, s != ""
 }
 
+// Result is how a flow's run ended: its verdict and, unless it passed, the
+// reason and the error kind, plus the findings its cleanups left, which
+// never change the verdict.
+type Result struct {
+	Verdict  evidence.Verdict
+	Reason   string
+	Kind     evidence.ErrorKind
+	Findings []evidence.FindingData
+}
+
 // Run executes the flow, recording its phases, steps, calls and
-// expectations, and returns its verdict and, unless it passed, the reason
-// and the error kind. surfaces holds an opened surface for each name in
-// fl.Surfaces. The flow's uids and random choices derive from runID.
-func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface) (evidence.Verdict, string, evidence.ErrorKind) {
+// expectations, then runs its cleanups whatever the verdict. surfaces
+// holds an opened surface for each name in fl.Surfaces. The flow's uids
+// and random choices derive from runID.
+func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface) Result {
 	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID)}
+	var res Result
+	res.Verdict, res.Reason, res.Kind = fl.runPhases(st, surfaces)
+	res.Findings = fl.runCleanups(st)
+	return res
+}
+
+// thread gives a Starlark thread for running the flow's code with st.
+func (fl *Flow) thread(st *state) *starlark.Thread {
 	thread := &starlark.Thread{Name: fl.ID}
 	thread.SetMaxExecutionSteps(maxExecutionSteps)
 	thread.SetLocal(stateKey, st)
+	return thread
+}
 
+// runPhases runs setup, if the flow has one, and verify, and gives the
+// verdict.
+func (fl *Flow) runPhases(st *state, surfaces map[string]*Surface) (evidence.Verdict, string, evidence.ErrorKind) {
+	thread := fl.thread(st)
 	globals, err := fl.prog.Init(thread, predeclared)
 	if err != nil {
 		return classify(err)
@@ -303,6 +327,22 @@ type state struct {
 	inStep    bool
 	stepPos   syntax.Position
 	stepStart time.Time
+	// cleanups is the flow's cleanup stack, in registration order;
+	// inCleanup says one is running, and cleanupSite is where it was
+	// registered.
+	cleanups    []deferred
+	inCleanup   bool
+	cleanupSite syntax.Position
+}
+
+// callerPos gives where the builtin running on thread was called from: its
+// Starlark caller or, for a builtin a cleanup calls directly from Go,
+// where that cleanup was registered.
+func callerPos(thread *starlark.Thread) syntax.Position {
+	if thread.CallStackDepth() > 1 {
+		return thread.CallFrame(1).Pos
+	}
+	return stateOf(thread).cleanupSite
 }
 
 func stateOf(thread *starlark.Thread) *state {
@@ -336,7 +376,7 @@ func (st *state) closeStep() {
 // untitled step, with a warning located at the builtin's caller.
 func (st *state) emitWork(thread *starlark.Thread, t evidence.Type, payload any) int64 {
 	if !st.inStep && st.rec.Phase == verifyPhase {
-		pos := thread.CallFrame(1).Pos
+		pos := callerPos(thread)
 		st.rec.Emit(evidence.Problem, &evidence.ProblemData{
 			Code:     "implicit_step",
 			Severity: evidence.SeverityWarning,

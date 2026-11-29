@@ -78,7 +78,7 @@ func (e *callError) Error() string { return e.msg }
 // call_finished and classify how the call went.
 func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	name := v.s.Name + "." + p.Name
-	where := thread.CallFrame(1).Pos.String()
+	where := callerPos(thread).String()
 
 	params := append(slices.Clone(p.Params),
 		surface.Param{Name: "check", Kind: surface.Bool},
@@ -235,7 +235,7 @@ func (o *objectValue) Attr(name string) (starlark.Value, error) {
 			}
 			res, err := m.Func(o.v, goArgs)
 			if err != nil {
-				return classifyCall(thread.CallFrame(1).Pos.String(), full, err, true)
+				return classifyCall(callerPos(thread).String(), full, err, true)
 			}
 			return toStarlark(res), nil
 		}), nil

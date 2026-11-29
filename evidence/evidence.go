@@ -42,6 +42,12 @@ const (
 	CallFinished   Type = "call_finished"
 	UID            Type = "uid"
 	Clock          Type = "clock"
+	// DeferRegistered records a cleanup registered with ctx.defer, and
+	// CleanupFinished how it went; Finding records what a human should act
+	// on that is not a verdict.
+	DeferRegistered Type = "defer_registered"
+	CleanupFinished Type = "cleanup_finished"
+	Finding         Type = "finding"
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -120,6 +126,54 @@ type UIDData struct {
 // returned to the flow.
 type ClockData struct {
 	Time time.Time `json:"time"`
+}
+
+// DeferRegisteredData is the payload of a defer_registered event: a
+// cleanup a flow registered with ctx.defer. Name is the callable's
+// qualified name; Args and Kwargs are the arguments it will be called
+// with. File (relative to the repo root), Line and Col locate the
+// ctx.defer call.
+type DeferRegisteredData struct {
+	Name   string         `json:"name"`
+	Args   []any          `json:"args"`
+	Kwargs map[string]any `json:"kwargs,omitempty"`
+	File   string         `json:"file"`
+	Line   int32          `json:"line"`
+	Col    int32          `json:"col"`
+}
+
+// CleanupOutcome is how a cleanup went.
+type CleanupOutcome string
+
+// The cleanup outcomes: the cleanup returned, it failed, or it was never
+// called.
+const (
+	CleanupOK     CleanupOutcome = "ok"
+	CleanupFailed CleanupOutcome = "cleanup_failed"
+	CleanupNotRun CleanupOutcome = "not_run"
+)
+
+// CleanupFinishedData is the payload of a cleanup_finished event. Defer is
+// the seq of the cleanup's defer_registered. Error says why a cleanup
+// failed or did not run.
+type CleanupFinishedData struct {
+	Defer   int64          `json:"defer"`
+	Outcome CleanupOutcome `json:"outcome"`
+	Error   string         `json:"error,omitempty"`
+}
+
+// FindingData is the payload of a finding event: something a human should
+// act on that never changes a verdict. A cleanup that failed or did not
+// run gives one that cites, in Defer and Cleanup, its defer_registered and
+// cleanup_finished events, and lists in Leftovers the uids the flow minted
+// that appear in the cleanup's arguments: the data it may have left
+// behind.
+type FindingData struct {
+	Message   string         `json:"message"`
+	Defer     int64          `json:"defer,omitempty"`
+	Cleanup   int64          `json:"cleanup,omitempty"`
+	Outcome   CleanupOutcome `json:"outcome,omitempty"`
+	Leftovers []string       `json:"leftovers,omitempty"`
 }
 
 // FlowFinishedData is the payload of a flow_finished event. Reason explains
@@ -231,6 +285,12 @@ func newPayload(t Type) any {
 		return &UIDData{}
 	case Clock:
 		return &ClockData{}
+	case DeferRegistered:
+		return &DeferRegisteredData{}
+	case CleanupFinished:
+		return &CleanupFinishedData{}
+	case Finding:
+		return &FindingData{}
 	}
 	return nil
 }

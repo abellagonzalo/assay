@@ -34,7 +34,7 @@ func failBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 		return nil, err
 	}
 	_, err := starlark.Universe["fail"].(*starlark.Builtin).CallInternal(thread, args, kwargs)
-	where := thread.CallFrame(1).Pos.String()
+	where := callerPos(thread).String()
 	return nil, &callError{evidence.VerdictError, evidence.KindEnvironment, fmt.Sprintf("%s: %v", where, err)}
 }
 
@@ -52,7 +52,7 @@ func (c *ctxValue) Freeze()               {}
 func (c *ctxValue) Truth() starlark.Bool  { return starlark.True }
 func (c *ctxValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ctx") }
 func (c *ctxValue) AttrNames() []string {
-	return []string{"log", "now", "random", "run_id", "step", "uid"}
+	return []string{"defer", "log", "now", "random", "run_id", "step", "uid"}
 }
 
 func (c *ctxValue) Attr(name string) (starlark.Value, error) {
@@ -61,6 +61,8 @@ func (c *ctxValue) Attr(name string) (starlark.Value, error) {
 		return starlark.NewBuiltin("ctx.step", c.step), nil
 	case "log":
 		return starlark.NewBuiltin("ctx.log", c.log), nil
+	case "defer":
+		return starlark.NewBuiltin("ctx.defer", c.deferBuiltin), nil
 	case "run_id":
 		return starlark.String(c.st.identity.runID), nil
 	case "uid":
@@ -97,7 +99,7 @@ func (c *ctxValue) step(thread *starlark.Thread, b *starlark.Builtin, args starl
 	if c.st.rec.Phase != verifyPhase {
 		return nil, fmt.Errorf("%s: steps belong in verify; setup only prepares data", b.Name())
 	}
-	c.st.openStep(title, thread.CallFrame(1).Pos)
+	c.st.openStep(title, callerPos(thread))
 	return starlark.None, nil
 }
 

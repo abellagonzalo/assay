@@ -40,10 +40,11 @@ func (r *Recorder) Emit(t evidence.Type, payload any) int64 {
 }
 
 // Finish records a *_finished event whose matching *_started happened at
-// start; start must carry a monotonic clock reading (from time.Now).
-func (r *Recorder) Finish(t evidence.Type, start time.Time, payload any) {
+// start, and returns its seq; start must carry a monotonic clock reading
+// (from time.Now).
+func (r *Recorder) Finish(t evidence.Type, start time.Time, payload any) int64 {
 	ms := time.Since(start).Milliseconds()
-	r.write(evidence.Event{Type: t, DurationMS: &ms, Payload: payload})
+	return r.write(evidence.Event{Type: t, DurationMS: &ms, Payload: payload})
 }
 
 func (r *Recorder) write(e evidence.Event) int64 {

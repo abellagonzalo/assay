@@ -32,7 +32,7 @@ func Seed(runID, flowID string) [32]byte {
 type identity struct {
 	runID    string
 	flowcode string
-	uids     int // uids minted so far
+	minted   []string // the uids minted so far, in order
 	rng      *rand.ChaCha8
 }
 
@@ -43,8 +43,9 @@ func newIdentity(runID, flowID string) *identity {
 
 // mint gives the flow's next uid: <prefix>-<run_id>-<flowcode>-<n>.
 func (id *identity) mint(prefix string) string {
-	id.uids++
-	return fmt.Sprintf("%s-%s-%s-%d", prefix, id.runID, id.flowcode, id.uids)
+	uid := fmt.Sprintf("%s-%s-%s-%d", prefix, id.runID, id.flowcode, len(id.minted)+1)
+	id.minted = append(id.minted, uid)
+	return uid
 }
 
 // uidPrefix is what a uid prefix must look like, so that uids stay short

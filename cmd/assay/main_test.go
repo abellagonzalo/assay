@@ -219,3 +219,19 @@ func TestRunIDReplaysAndRefusesAnExistingRun(t *testing.T) {
 		t.Fatalf("malformed run id: exit %d, want 64\nstderr: %s", r.code, r.stderr)
 	}
 }
+
+func TestFindingsDoNotChangeTheExitCode(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml": "version: 1\n",
+		".assay/flows/leaky.star": `"""Passes, but its cleanup fails."""
+
+def verify(ctx):
+    ctx.step("Create")
+    ctx.defer(fail, "HTTP 500")
+    expect(1, "one").to_equal(1)
+`,
+	})
+	if r := assay(t, root, "run"); r.code != 0 {
+		t.Errorf("exit code = %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}

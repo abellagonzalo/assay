@@ -151,6 +151,9 @@ type RunResult struct {
 	Env     string
 	Outcome Outcome
 	Flows   []FlowVerdict
+	// Findings are what the run surfaced for a human to act on, such as
+	// cleanups that failed. They never change a verdict or the exit code.
+	Findings []Finding
 	// RunDir is the run directory holding the evidence.
 	RunDir string
 }
@@ -162,6 +165,19 @@ type FlowVerdict struct {
 	Verdict Verdict
 	Reason  string
 	Kind    ErrorKind
+}
+
+// Finding is something a run surfaced for a human to act on that is not a
+// verdict: a cleanup of flow Flow that failed or did not run. Defer and
+// Cleanup are the seqs of the defer_registered and cleanup_finished
+// events it cites; Leftovers are the uids the flow minted that appear in
+// the cleanup's arguments, the data it may have left behind.
+type Finding struct {
+	Flow      string
+	Message   string
+	Defer     int64
+	Cleanup   int64
+	Leftovers []string
 }
 
 // Run runs the selected flows sequentially, each in isolation, against the
@@ -213,7 +229,11 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		if surfaces, blocked := opened.forFlow(f, env); blocked != nil {
 			v = *blocked
 		} else {
-			v.Verdict, v.Reason, v.Kind = f.Run(ctx, rec, runID, surfaces)
+			r := f.Run(ctx, rec, runID, surfaces)
+			v.Verdict, v.Reason, v.Kind = r.Verdict, r.Reason, r.Kind
+			for _, fd := range r.Findings {
+				res.Findings = append(res.Findings, Finding{Flow: f.ID, Message: fd.Message, Defer: fd.Defer, Cleanup: fd.Cleanup, Leftovers: fd.Leftovers})
+			}
 		}
 		rec.Finish(evidence.FlowFinished, flowStart, &evidence.FlowFinishedData{Verdict: v.Verdict, Reason: v.Reason, Kind: v.Kind})
 		rec.Flow = ""
