@@ -22,11 +22,13 @@ import (
 	"github.com/abellagonzalo/assay/evidence"
 	"github.com/abellagonzalo/assay/internal/config"
 	"github.com/abellagonzalo/assay/internal/flow"
+	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
 	"github.com/abellagonzalo/assay/surface"
 	"github.com/abellagonzalo/assay/surfaces/http"
 	"github.com/abellagonzalo/assay/surfaces/sql"
 	"github.com/abellagonzalo/assay/surfaces/terminal"
+	"go.starlark.net/syntax"
 )
 
 // DirName is the name of the project directory, found by walking up from the
@@ -499,12 +501,27 @@ func (o *openedSurfaces) close() {
 	}
 }
 
-// load finds the selected flows and loads them all, reporting every flow
-// that cannot be loaded.
+// load finds the selected flows and loads them all, checking each
+// statically. It returns Problems, as the error, when any problem blocks a
+// run.
 func (p *Project) load(selected []string) ([]*flow.Flow, error) {
-	all, err := p.flowIDs()
+	flows, problems, err := p.checkFlows(selected)
 	if err != nil {
 		return nil, err
+	}
+	if problems.Blocking() {
+		return nil, problems
+	}
+	return flows, nil
+}
+
+// checkFlows loads the selected flows, or every flow when none is
+// selected, and gives every problem the static check finds in them. Only
+// flows without blocking problems are returned.
+func (p *Project) checkFlows(selected []string) ([]*flow.Flow, Problems, error) {
+	all, err := p.flowIDs()
+	if err != nil {
+		return nil, nil, err
 	}
 	ids := all
 	if len(selected) > 0 {
@@ -516,7 +533,7 @@ func (p *Project) load(selected []string) ([]*flow.Flow, error) {
 		seen := map[string]bool{}
 		for _, id := range selected {
 			if !known[id] {
-				return nil, fmt.Errorf("%w: %s", ErrUnknownFlow, id)
+				return nil, nil, fmt.Errorf("%w: %s", ErrUnknownFlow, id)
 			}
 			if !seen[id] {
 				seen[id] = true
@@ -524,26 +541,61 @@ func (p *Project) load(selected []string) ([]*flow.Flow, error) {
 			}
 		}
 	}
+	var problems Problems
+	if _, ok := p.cfg.Surfaces[dataSurface]; ok {
+		problems = append(problems, problem.New(problem.DataSurface, p.configFile(), syntax.Position{},
+			fmt.Sprintf("a surface is named %q, but verify's data parameter is reserved for what setup returns", dataSurface),
+			"rename the surface under surfaces: and in every environment"))
+	}
+	declared := func(name string) bool {
+		_, ok := p.cfg.Surfaces[name]
+		return ok && name != dataSurface
+	}
 	var flows []*flow.Flow
-	var errs []error
 	for _, id := range ids {
-		f, err := flow.Load(id, p.root, p.flowPath(id))
+		f, found, err := flow.Load(id, p.root, p.flowPath(id), declared)
 		if err != nil {
-			errs = append(errs, err)
-			continue
+			return nil, nil, err
 		}
-		for _, name := range f.Surfaces {
-			if _, ok := p.cfg.Surfaces[name]; !ok {
-				errs = append(errs, fmt.Errorf("%s: phase parameter %q names no surface declared in config; declared surfaces are %s",
-					f.Path, name, strings.Join(slices.Sorted(maps.Keys(p.cfg.Surfaces)), ", ")))
+		problems = append(problems, found...)
+		if f != nil {
+			flows = append(flows, f)
+		}
+	}
+	problems = append(problems, p.flowcodeCollisions(all, ids)...)
+	return flows, problems, nil
+}
+
+// dataSurface is the reserved name no surface may have.
+const dataSurface = "data"
+
+func (p *Project) configFile() string {
+	return filepath.ToSlash(filepath.Join(DirName, config.FileName))
+}
+
+// flowcodeCollisions gives a problem for each flow among ids whose
+// flowcode another flow among all shares, so that the uids it mints would
+// not map back to one flow.
+func (p *Project) flowcodeCollisions(all, ids []string) Problems {
+	byCode := map[string][]string{}
+	for _, id := range all {
+		code := flow.Flowcode(id)
+		byCode[code] = append(byCode[code], id)
+	}
+	var out Problems
+	for _, id := range ids {
+		code := flow.Flowcode(id)
+		for _, other := range byCode[code] {
+			if other == id {
+				continue
 			}
+			file := filepath.ToSlash(filepath.Join(DirName, "flows", id+".star"))
+			out = append(out, problem.New(problem.FlowcodeCollision, file, syntax.Position{},
+				fmt.Sprintf("flows %s and %s share flowcode %s, so a leftover uid would not say which flow made it", id, other, code),
+				"rename one of the flow files"))
 		}
-		flows = append(flows, f)
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return flows, nil
+	return out
 }
 
 func (p *Project) flowsDir() string { return filepath.Join(p.dir, "flows") }

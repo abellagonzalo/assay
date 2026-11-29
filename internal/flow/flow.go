@@ -16,6 +16,7 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
 )
 
@@ -65,58 +66,68 @@ type stepCall struct {
 	pos   syntax.Position
 }
 
-// Load parses and compiles the flow file at path, in the repo at root. It
-// rejects files without a module docstring and code the flow dialect
-// forbids.
-func Load(id, root, path string) (*Flow, error) {
-	file, err := filepath.Rel(root, path)
+// Load parses and compiles the flow file at path, in the repo at root,
+// and checks it statically. It collects every problem it finds instead of
+// stopping at the first; declared says whether a surface is declared in
+// config. The flow is nil when any problem blocks it from running. The
+// error is for a file that cannot be read.
+func Load(id, root, path string, declared func(string) bool) (*Flow, []evidence.ProblemData, error) {
+	rel, err := filepath.Rel(root, path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	file := filepath.ToSlash(rel)
 	src, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	f, err := fileOptions.Parse(path, src, 0)
+	// Positions print relative to the repo root, as problems cite files.
+	f, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
-		return nil, err
+		return nil, parseProblems(file, src, err), nil
 	}
+	c := &checker{file: file}
 	// The header is evaluated on its own copy of the syntax tree, because
 	// compiling the program resolves the tree it is given.
-	hf, err := fileOptions.Parse(path, src, 0)
+	hf, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	h, err := readHeader(hf)
-	if err != nil {
-		return nil, err
-	}
+	h := c.readHeader(hf)
 	desc, ok := docstring(f)
 	if !ok {
-		return nil, fmt.Errorf("%s: flow %s has no module docstring; start the file with a \"\"\"…\"\"\" string that describes what the flow checks", path, id)
+		c.add(problem.MissingDocstring, syntax.MakePosition(&file, 1, 1),
+			fmt.Sprintf("flow %s has no module docstring", id),
+			`start the file with a """…""" string that describes what the flow checks`)
 	}
-	setup, err := phaseParams(f, setupPhase)
-	if err != nil {
-		return nil, err
-	}
-	verify, err := phaseParams(f, verifyPhase)
-	if err != nil {
-		return nil, err
-	}
+	c.checkFunctions(f)
+	setup := c.phaseParams(f, setupPhase)
+	verify := c.phaseParams(f, verifyPhase)
 	var surfaces []string
-	for _, params := range [][]string{setup, verify} {
+	for _, params := range [][]param{setup, verify} {
 		for _, p := range params {
-			if p != dataParam && !slices.Contains(surfaces, p) {
-				surfaces = append(surfaces, p)
+			if p.name == dataParam || slices.Contains(surfaces, p.name) {
+				continue
+			}
+			surfaces = append(surfaces, p.name)
+			if !declared(p.name) {
+				c.add(problem.UndeclaredSurface, p.pos,
+					fmt.Sprintf("phase parameter %q names no surface declared in config", p.name),
+					"declare it under surfaces: in .assay/config.yaml, or use one of the declared surfaces")
 			}
 		}
 	}
+	c.checkUIDPrefixes(f)
+	c.checkRecursion(f)
 	prog, err := starlark.FileProgram(f, predeclared.Has)
 	if err != nil {
-		return nil, err
+		c.resolveProblems(err)
 	}
-	return &Flow{ID: id, Path: path, File: filepath.ToSlash(file), Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: surfaces,
-		setupParams: setup, verifyParams: verify, steps: stepCalls(f, verifyPhase), prog: prog}, nil
+	if c.blocking() {
+		return nil, c.problems, nil
+	}
+	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: surfaces,
+		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(f, verifyPhase), prog: prog}, c.problems, nil
 }
 
 // stepCalls finds the ctx.step calls with a literal title in a phase's
@@ -155,36 +166,60 @@ func stepCalls(f *syntax.File, phase string) []stepCall {
 	return out
 }
 
+// param is a phase parameter after ctx.
+type param struct {
+	name string
+	pos  syntax.Position
+}
+
+func names(params []param) []string {
+	out := make([]string, len(params))
+	for i, p := range params {
+		out[i] = p.name
+	}
+	return out
+}
+
 // phaseParams reads a phase's parameters after ctx: the surfaces it uses
 // and, in verify, the reserved data parameter. They must be plain names;
 // only verify may take data. It gives nil when the file has no such phase.
-func phaseParams(f *syntax.File, phase string) ([]string, error) {
+func (c *checker) phaseParams(f *syntax.File, phase string) []param {
 	for _, stmt := range f.Stmts {
 		def, ok := stmt.(*syntax.DefStmt)
 		if !ok || def.Name.Name != phase {
 			continue
 		}
-		if len(def.Params) == 0 {
-			return nil, fmt.Errorf("%s: %s must take ctx as its first parameter", def.Def, phase)
+		usage := fmt.Sprintf("write def %s(ctx, <surfaces…>)", phase)
+		if phase == verifyPhase {
+			usage = "write def verify(ctx, <surfaces…>, data), with data only if setup returns something"
 		}
-		var params []string
+		if len(def.Params) == 0 {
+			c.add(problem.BadPhaseParams, def.Def, fmt.Sprintf("%s must take ctx as its first parameter", phase), usage)
+			return nil
+		}
+		var params []param
 		for i, p := range def.Params {
 			id, ok := p.(*syntax.Ident)
 			if !ok {
 				start, _ := p.Span()
-				return nil, fmt.Errorf("%s: %s parameters must be plain names (ctx, then the surfaces it uses), without defaults, * or **", start, phase)
+				c.add(problem.BadPhaseParams, start,
+					fmt.Sprintf("%s parameters must be plain names (ctx, then the surfaces it uses), without defaults, * or **", phase), usage)
+				continue
 			}
 			if i == 0 {
 				continue
 			}
 			if id.Name == dataParam && phase != verifyPhase {
-				return nil, fmt.Errorf("%s: %q is reserved for what setup returns; only verify can take it", id.NamePos, dataParam)
+				c.add(problem.DataInSetup, id.NamePos,
+					fmt.Sprintf("%q is reserved for what setup returns; only verify can take it", dataParam),
+					"remove data from setup's parameters and return what verify needs")
+				continue
 			}
-			params = append(params, id.Name)
+			params = append(params, param{id.Name, id.NamePos})
 		}
-		return params, nil
+		return params
 	}
-	return nil, nil
+	return nil
 }
 
 // docstring returns the module docstring: a string literal as the file's
@@ -413,15 +448,9 @@ func (st *state) closeStep() {
 func (st *state) emitWork(thread *starlark.Thread, t evidence.Type, payload any) int64 {
 	if !st.inStep && st.rec.Phase == verifyPhase {
 		pos := callerPos(thread)
-		st.rec.Emit(evidence.Problem, &evidence.ProblemData{
-			Code:     "implicit_step",
-			Severity: evidence.SeverityWarning,
-			File:     st.file,
-			Line:     pos.Line,
-			Col:      pos.Col,
-			Message:  "verify does work before its first ctx.step, so it is recorded in an untitled step",
-			Hint:     "start verify with ctx.step(\"…\") to title its first step",
-		})
+		st.rec.Emit(evidence.Problem, ptr(problem.New(problem.ImplicitStep, st.file, pos,
+			"verify does work before its first ctx.step, so it is recorded in an untitled step",
+			"start verify with ctx.step(\"…\") to title its first step")))
 		st.openStep("", pos)
 	}
 	return st.rec.Emit(t, payload)

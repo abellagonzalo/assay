@@ -10,6 +10,8 @@ import (
 	"go.starlark.net/resolve"
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
+
+	"github.com/abellagonzalo/assay/internal/problem"
 )
 
 // headerName is the predeclared builtin a flow calls, at most once and at
@@ -25,26 +27,29 @@ type header struct {
 	tags    []string
 }
 
-// readHeader finds the flow header in f and evaluates its arguments. f
-// must not have been resolved yet: it is parsed only for this. The
-// header is read before the flow runs, so its arguments may use only
-// literals and predeclared names. A header call inside a def or lambda is
-// rejected.
-func readHeader(f *syntax.File) (header, error) {
+// readHeader finds the flow header in f and evaluates its arguments,
+// adding a problem for each mistake in it. f must not have been resolved
+// yet: it is parsed only for this. The header is read before the flow
+// runs, so its arguments may use only literals and predeclared names. A
+// header call inside a def or lambda is rejected.
+func (c *checker) readHeader(f *syntax.File) header {
 	var calls []*syntax.CallExpr
 	for _, stmt := range f.Stmts {
 		if as, ok := stmt.(*syntax.AssignStmt); ok && as.Op == syntax.EQ {
 			if id, ok := as.LHS.(*syntax.Ident); ok && id.Name == headerName {
-				return header{}, fmt.Errorf("%s: %q is the flow header, so assigning to it hides it and fails with \"referenced before assignment\"; call it on its own line instead: %s",
-					id.NamePos, headerName, headerUsage)
+				c.add(problem.HeaderAssigned, id.NamePos,
+					fmt.Sprintf("%q is the flow header, so assigning to it hides it and fails with \"referenced before assignment\"", headerName),
+					"call it on its own line instead: "+headerUsage)
+				continue
 			}
 		}
-		var nested *syntax.CallExpr
 		syntax.Walk(stmt, func(n syntax.Node) bool {
 			switch n := n.(type) {
 			case *syntax.DefStmt, *syntax.LambdaExpr:
-				if nested == nil {
-					nested = headerCallIn(n)
+				if nested := headerCallIn(n); nested != nil {
+					c.add(problem.HeaderNested, nested.Lparen,
+						fmt.Sprintf("%s(...) is the flow header, so it cannot be called inside a function", headerName),
+						"call it once at the top level of the file: "+headerUsage)
 				}
 				return false
 			}
@@ -53,23 +58,20 @@ func readHeader(f *syntax.File) (header, error) {
 			}
 			return true
 		})
-		if nested != nil {
-			return header{}, fmt.Errorf("%s: %s(...) is the flow header; call it once at the top level of the file, not inside a function", nested.Lparen, headerName)
-		}
 	}
-	switch len(calls) {
-	case 0:
-		return header{}, nil
-	case 1:
-	default:
-		return header{}, fmt.Errorf("%s: %s(...) is called again; a flow has at most one header (first at %s)", calls[1].Lparen, headerName, calls[0].Lparen)
+	if len(calls) == 0 {
+		return header{}
+	}
+	for _, call := range calls[1:] {
+		c.add(problem.HeaderRepeated, call.Lparen,
+			fmt.Sprintf("%s(...) is called again; a flow has at most one header (first at %s)", headerName, calls[0].Lparen),
+			"merge the arguments into the first call")
 	}
 
 	var h header
 	capture := starlark.NewBuiltin(headerName, func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var err error
-		h, err = unpackHeader(b, args, kwargs)
-		return starlark.None, err
+		h = c.unpackHeader(calls[0], args, kwargs)
+		return starlark.None, nil
 	})
 	env := starlark.StringDict{headerName: capture}
 	for name, v := range predeclared {
@@ -80,14 +82,24 @@ func readHeader(f *syntax.File) (header, error) {
 	if _, err := starlark.EvalExprOptions(fileOptions, &starlark.Thread{Name: "header"}, calls[0], env); err != nil {
 		var resolveErrs resolve.ErrorList
 		if errors.As(err, &resolveErrs) {
-			return header{}, fmt.Errorf("%s: %s; header arguments must be literals, since the header is read before the flow runs", resolveErrs[0].Pos, resolveErrs[0].Msg)
+			for _, re := range resolveErrs {
+				if strings.Contains(re.Msg, "repeated") {
+					c.add(problem.HeaderArgs, re.Pos, headerName+": "+re.Msg, "give each argument once: "+headerUsage)
+					continue
+				}
+				c.add(problem.HeaderNotLiteral, re.Pos, re.Msg+"; header arguments must be literals",
+					"the header is read before the flow runs, so it cannot refer to globals; write the value inline")
+			}
+			return header{}
 		}
+		msg := err.Error()
 		if evalErr, ok := err.(*starlark.EvalError); ok {
-			err = fmt.Errorf("%s", evalErr.Msg)
+			msg = evalErr.Msg
 		}
-		return header{}, fmt.Errorf("%s: %w", calls[0].Lparen, err)
+		c.add(problem.HeaderNotLiteral, calls[0].Lparen, msg, "header arguments must be literals: "+headerUsage)
+		return header{}
 	}
-	return h, nil
+	return h
 }
 
 // headerCallIn gives the first call of the flow header inside n, or nil.
@@ -114,34 +126,57 @@ func headerCall(n syntax.Node) *syntax.CallExpr {
 	return nil
 }
 
-// unpackHeader validates the header's arguments.
-func unpackHeader(b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (header, error) {
+// unpackHeader validates the header's arguments, adding a problem for
+// each bad one.
+func (c *checker) unpackHeader(call *syntax.CallExpr, args starlark.Tuple, kwargs []starlark.Tuple) header {
+	var h header
 	if len(args) > 0 {
-		return header{}, fmt.Errorf("%s: takes only keyword arguments (usage: %s)", b.Name(), headerUsage)
+		c.add(problem.HeaderArgs, call.Lparen, headerName+"(...) takes only keyword arguments", "usage: "+headerUsage)
 	}
-	var timeout durationArg
-	var tags *starlark.List
-	if err := starlark.UnpackArgs(b.Name(), nil, kwargs, "timeout?", &timeout, "tags?", &tags); err != nil {
-		return header{}, fmt.Errorf("%w (usage: %s)", err, headerUsage)
-	}
-	h := header{timeout: time.Duration(timeout)}
-	if tags == nil {
-		return h, nil
-	}
-	for i := range tags.Len() {
-		s, ok := starlark.AsString(tags.Index(i))
-		if !ok {
-			return header{}, fmt.Errorf("%s: tags[%d] is a %s, want a string", b.Name(), i, tags.Index(i).Type())
+	for _, kv := range kwargs {
+		name, v := string(kv[0].(starlark.String)), kv[1]
+		switch name {
+		case "timeout":
+			var d durationArg
+			if err := d.Unpack(v); err != nil {
+				c.add(problem.HeaderTimeout, call.Lparen, fmt.Sprintf("%s: timeout %v", headerName, err),
+					`give a positive duration such as "2m" or 90 (seconds)`)
+				continue
+			}
+			h.timeout = time.Duration(d)
+		case "tags":
+			h.tags = c.unpackTags(call, v)
+		default:
+			c.add(problem.HeaderArgs, call.Lparen, fmt.Sprintf("%s: unexpected keyword argument %q", headerName, name),
+				"the header takes timeout= and tags=: "+headerUsage)
 		}
-		if s == "" || strings.ContainsFunc(s, isTagSpace) {
-			return header{}, fmt.Errorf("%s: tag %q must be non-empty, without spaces or commas", b.Name(), s)
-		}
-		if slices.Contains(h.tags, s) {
-			return header{}, fmt.Errorf("%s: tag %q is listed twice", b.Name(), s)
-		}
-		h.tags = append(h.tags, s)
 	}
-	return h, nil
+	return h
+}
+
+// unpackTags validates the header's tags.
+func (c *checker) unpackTags(call *syntax.CallExpr, v starlark.Value) []string {
+	const hint = `give a list of distinct non-empty strings without spaces or commas, such as tags = ["smoke"]`
+	list, ok := v.(*starlark.List)
+	if !ok {
+		c.add(problem.HeaderTags, call.Lparen, fmt.Sprintf("%s: tags is a %s, want a list", headerName, v.Type()), hint)
+		return nil
+	}
+	var tags []string
+	for i := range list.Len() {
+		s, ok := starlark.AsString(list.Index(i))
+		switch {
+		case !ok:
+			c.add(problem.HeaderTags, call.Lparen, fmt.Sprintf("%s: tags[%d] is a %s, want a string", headerName, i, list.Index(i).Type()), hint)
+		case s == "" || strings.ContainsFunc(s, isTagSpace):
+			c.add(problem.HeaderTags, call.Lparen, fmt.Sprintf("%s: tag %q must be non-empty, without spaces or commas", headerName, s), hint)
+		case slices.Contains(tags, s):
+			c.add(problem.HeaderTags, call.Lparen, fmt.Sprintf("%s: tag %q is listed twice", headerName, s), hint)
+		default:
+			tags = append(tags, s)
+		}
+	}
+	return tags
 }
 
 func isTagSpace(r rune) bool {

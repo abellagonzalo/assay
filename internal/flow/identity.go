@@ -14,9 +14,9 @@ import (
 	"github.com/abellagonzalo/assay/evidence"
 )
 
-// flowcode is the short code of a flow id that uids carry: the first 6 hex
+// Flowcode is the short code of a flow id that uids carry: the first 6 hex
 // chars of sha256(id).
-func flowcode(id string) string {
+func Flowcode(id string) string {
 	sum := sha256.Sum256([]byte(id))
 	return hex.EncodeToString(sum[:3])
 }
@@ -38,7 +38,7 @@ type identity struct {
 
 // newIdentity gives the identity of flow flowID in run runID.
 func newIdentity(runID, flowID string) *identity {
-	return &identity{runID: runID, flowcode: flowcode(flowID), rng: rand.NewChaCha8(Seed(runID, flowID))}
+	return &identity{runID: runID, flowcode: Flowcode(flowID), rng: rand.NewChaCha8(Seed(runID, flowID))}
 }
 
 // mint gives the flow's next uid: <prefix>-<run_id>-<flowcode>-<n>.

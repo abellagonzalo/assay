@@ -65,6 +65,30 @@ def verify(ctx):
     ctx.step("Factorial")
     expect(fact(3), "fact").to_equal(6)
 `})
+		p, err := assay.Open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Run(context.Background(), assay.RunOptions{})
+		if codes := problemCodes(err); codes != "dialect_recursion" {
+			t.Fatalf("Run refused with %q (%v), want dialect_recursion", codes, err)
+		}
+	})
+
+	// Recursion the static check cannot see still fails when it happens.
+	t.Run("recursion through a value", func(t *testing.T) {
+		root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/f.star": `"""Recurses through a dict."""
+
+FNS = {}
+
+def fact(n):
+    return 1 if n <= 1 else n * FNS["fact"](n - 1)
+
+def verify(ctx):
+    ctx.step("Factorial")
+    FNS["fact"] = fact
+    expect(fact(3), "fact").to_equal(6)
+`})
 		res := run(t, root)
 		if v := res.Flows[0]; v.Verdict != assay.VerdictError || !strings.Contains(v.Reason, "recursive") {
 			t.Fatalf("flow = %+v, want error about recursion", v)

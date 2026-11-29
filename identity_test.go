@@ -135,6 +135,8 @@ def verify(ctx):
 	}
 }
 
+// A literal invalid prefix is a static problem (see check_test.go); one
+// computed at run time is an author error.
 func TestInvalidUIDPrefixIsAnAuthorError(t *testing.T) {
 	for _, prefix := range []string{"", "Cust", "1cust", "cust-x", "abcdefghijklm"} {
 		t.Run(prefix, func(t *testing.T) {
@@ -142,7 +144,8 @@ func TestInvalidUIDPrefixIsAnAuthorError(t *testing.T) {
 
 def verify(ctx):
     ctx.step("Name")
-    ctx.uid("`+prefix+`")
+    prefix = "`+prefix+`"
+    ctx.uid(prefix)
 `)
 			if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor {
 				t.Fatalf("verdict = %q/%q (%s), want an author error", v.Verdict, v.Kind, v.Reason)

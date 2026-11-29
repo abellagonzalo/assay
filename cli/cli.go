@@ -20,7 +20,7 @@ import (
 // Exit codes.
 const (
 	ExitOK        = 0  // every flow pass or skipped
-	ExitFail      = 1  // any flow fail
+	ExitFail      = 1  // any flow fail; for check, any problem that blocks a run
 	ExitError     = 2  // any flow error
 	ExitPreflight = 3  // the run could not start: config or flow problems
 	ExitAborted   = 4  // the run was cut short: --timeout, SIGINT or SIGTERM
@@ -30,6 +30,9 @@ const (
 const usage = `usage: assay <command> [arguments]
 
 commands:
+  check [selector...]
+                  check flows statically, touching no environment; exits 1 if
+                  any problem blocks a run
   run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
       [--flow-timeout <d>] [selector...]
                   run flows against an environment (default: $ASSAY_ENV, then
@@ -59,6 +62,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "run":
 		return runCmd(args[1:], stdout, stderr)
+	case "check":
+		return checkCmd(args[1:], stdout, stderr)
 	case "-h", "-help", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return ExitOK
@@ -123,6 +128,11 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitUsage
 	}
+	var problems assay.Problems
+	if errors.As(err, &problems) {
+		fmt.Fprintf(stderr, "%v\nassay: the run could not start; fix the problems above (assay check lists them)\n", problems)
+		return ExitPreflight
+	}
 	if err != nil && res == nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitPreflight
@@ -132,6 +142,65 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	summarize(stdout, p.Root(), res)
 	return exitCode(res)
+}
+
+func checkCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("assay check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "usage: assay check [selector...]\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
+	p, err := assay.Open(cwd)
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
+	// Selecting by tag would load the flows, so check selects by id,
+	// path or glob only.
+	var flows []string
+	if fs.NArg() > 0 {
+		if flows, err = p.Select(fs.Args(), nil); err != nil {
+			fmt.Fprintf(stderr, "assay: %v\n", err)
+			if errors.Is(err, assay.ErrUsage) {
+				return ExitUsage
+			}
+			return ExitFail
+		}
+	}
+	problems, err := p.Check(context.Background(), assay.CheckOptions{Flows: flows})
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		if errors.Is(err, assay.ErrUsage) {
+			return ExitUsage
+		}
+		return ExitFail
+	}
+	counts := map[assay.Severity]int{}
+	for _, pr := range problems {
+		counts[pr.Severity]++
+		fmt.Fprintln(stdout, pr)
+	}
+	if len(problems) == 0 {
+		fmt.Fprintln(stdout, "no problems")
+	} else {
+		fmt.Fprintf(stdout, "%d errors, %d warnings, %d hints\n", counts[assay.SeverityError], counts[assay.SeverityWarning], counts[assay.SeverityHint])
+	}
+	if problems.Blocking() {
+		return ExitFail
+	}
+	return ExitOK
 }
 
 // interruptible gives a context that the first SIGINT, or a SIGTERM,

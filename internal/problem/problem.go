@@ -1,0 +1,143 @@
+// Package problem is the registry of problem codes: every code the engine
+// can report, with its severity and what it means. Codes are stable; the
+// engine reference documents them from this registry.
+package problem
+
+import (
+	"go.starlark.net/syntax"
+
+	"github.com/abellagonzalo/assay/evidence"
+)
+
+// Code is a stable problem code.
+type Code string
+
+// Info is what the registry knows about a code.
+type Info struct {
+	Code     Code
+	Severity evidence.Severity
+	// Summary says, in one line, what the problem means.
+	Summary string
+}
+
+// The problem codes.
+const (
+	// Python constructs Starlark lacks.
+	PythonFString   Code = "python_fstring"
+	PythonWith      Code = "python_with"
+	PythonTry       Code = "python_try"
+	PythonClass     Code = "python_class"
+	PythonImport    Code = "python_import"
+	PythonDecorator Code = "python_decorator"
+	PythonAssert    Code = "python_assert"
+	PythonRaise     Code = "python_raise"
+	PythonGlobal    Code = "python_global"
+	PythonDel       Code = "python_del"
+	PythonYield     Code = "python_yield"
+	PythonAsync     Code = "python_async"
+	PythonIs        Code = "python_is"
+	PythonWalrus    Code = "python_walrus"
+	SyntaxError     Code = "syntax_error"
+
+	// Starlark features the flow dialect turns off, and other code the
+	// resolver rejects.
+	DialectWhile           Code = "dialect_while"
+	DialectRecursion       Code = "dialect_recursion"
+	DialectTopLevelControl Code = "dialect_top_level_control"
+	DialectGlobalReassign  Code = "dialect_global_reassign"
+	UndefinedName          Code = "undefined_name"
+	InvalidCode            Code = "invalid_code"
+
+	// Flow structure.
+	MissingDocstring  Code = "missing_docstring"
+	MissingVerify     Code = "missing_verify"
+	ReservedFunction  Code = "reserved_function"
+	BadPhaseParams    Code = "bad_phase_params"
+	DataInSetup       Code = "data_in_setup"
+	UndeclaredSurface Code = "undeclared_surface"
+	DataSurface       Code = "data_surface"
+	UIDPrefix         Code = "uid_prefix"
+	FlowcodeCollision Code = "flowcode_collision"
+
+	// The flow header.
+	HeaderRepeated   Code = "header_repeated"
+	HeaderNested     Code = "header_nested"
+	HeaderArgs       Code = "header_args"
+	HeaderTimeout    Code = "header_timeout"
+	HeaderTags       Code = "header_tags"
+	HeaderNotLiteral Code = "header_not_literal"
+	HeaderAssigned   Code = "header_assigned"
+
+	// Found while a flow runs.
+	ImplicitStep Code = "implicit_step"
+)
+
+// Short names for the severities, to keep the registry readable.
+const (
+	e = evidence.SeverityError
+	w = evidence.SeverityWarning
+)
+
+// Registry lists every code, in the order the reference documents them.
+var Registry = []Info{
+	{PythonFString, e, "an f-string, which Starlark lacks; format with % or .format()"},
+	{PythonWith, e, "a with statement, which Starlark lacks; register cleanup with ctx.defer"},
+	{PythonTry, e, "try/except, which Starlark lacks; pass check=False and inspect the result"},
+	{PythonClass, e, "a class, which Starlark lacks; use a dict or struct()"},
+	{PythonImport, e, "an import, which Starlark lacks; use load()"},
+	{PythonDecorator, e, "a decorator, which Starlark lacks; call the wrapping function explicitly"},
+	{PythonAssert, e, "an assert statement, which Starlark lacks; use expect()"},
+	{PythonRaise, e, "a raise statement, which Starlark lacks; use fail()"},
+	{PythonGlobal, e, "a global or nonlocal statement, which Starlark lacks; return values instead"},
+	{PythonDel, e, "a del statement, which Starlark lacks; use dict.pop() or list.remove()"},
+	{PythonYield, e, "a generator, which Starlark lacks; build and return a list"},
+	{PythonAsync, e, "async or await, which Starlark lacks; calls are synchronous, wait with poll()"},
+	{PythonIs, e, "the is operator, which Starlark lacks; compare with == or !="},
+	{PythonWalrus, e, "an assignment expression (:=), which Starlark lacks; assign on its own line"},
+	{SyntaxError, e, "the file does not parse"},
+	{DialectWhile, e, "a while loop, which flows cannot use; loop over range() or wait with poll()"},
+	{DialectRecursion, e, "a function that calls itself, which flows cannot do; loop instead"},
+	{DialectTopLevelControl, e, "an if or for at top level, which flows cannot use; move it into a function"},
+	{DialectGlobalReassign, e, "a global assigned twice, which flows cannot do; use a new name"},
+	{UndefinedName, e, "a name that is neither defined, loaded nor predeclared"},
+	{InvalidCode, e, "code the Starlark resolver rejects"},
+	{MissingDocstring, e, "the flow does not start with a docstring describing what it checks"},
+	{MissingVerify, e, "the flow defines no verify(ctx, ...) function"},
+	{ReservedFunction, e, "a function named teardown or run, which flows do not have"},
+	{BadPhaseParams, e, "setup or verify does not take ctx then plain surface names"},
+	{DataInSetup, e, "setup takes data, which only verify receives"},
+	{UndeclaredSurface, e, "a phase parameter names no surface declared in config"},
+	{DataSurface, e, "a surface is named data, which is reserved for what setup returns"},
+	{UIDPrefix, e, "a literal ctx.uid prefix that is not [a-z][a-z0-9]{0,11}"},
+	{FlowcodeCollision, e, "two flows share a flowcode, so their uids would not map back to one flow"},
+	{HeaderRepeated, e, "flow(...) is called more than once"},
+	{HeaderNested, e, "flow(...) is called inside a function instead of at top level"},
+	{HeaderArgs, e, "flow(...) has a positional or unknown argument"},
+	{HeaderTimeout, e, "flow(timeout=) is not a positive duration"},
+	{HeaderTags, e, "flow(tags=) is not a list of distinct non-empty strings without spaces or commas"},
+	{HeaderNotLiteral, e, "a flow(...) argument is not a literal"},
+	{HeaderAssigned, e, "flow = flow(...) hides the header; call flow(...) on its own line"},
+	{ImplicitStep, w, "verify does work before its first ctx.step"},
+}
+
+var severities = func() map[Code]evidence.Severity {
+	m := make(map[Code]evidence.Severity, len(Registry))
+	for _, info := range Registry {
+		m[info.Code] = info.Severity
+	}
+	return m
+}()
+
+// New gives a problem with code in file, at pos when it is valid. Its
+// severity is the code's.
+func New(code Code, file string, pos syntax.Position, msg, hint string) evidence.ProblemData {
+	sev, ok := severities[code]
+	if !ok {
+		panic("problem: unregistered code " + string(code))
+	}
+	p := evidence.ProblemData{Code: string(code), Severity: sev, File: file, Message: msg, Hint: hint}
+	if pos.IsValid() {
+		p.Line, p.Col = pos.Line, pos.Col
+	}
+	return p
+}
