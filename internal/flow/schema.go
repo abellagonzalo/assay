@@ -30,21 +30,35 @@ type Env struct {
 	Binding func(surface string) (cfg any, ok bool)
 }
 
+// timeoutParam is the engine's timeout= on every primitive.
+var timeoutParam = surface.Param{Name: "timeout", Kind: surface.Duration}
+
 // engineParams are the parameters the engine adds to every primitive.
 var engineParams = []surface.Param{
 	{Name: "check", Kind: surface.Bool},
-	{Name: "timeout", Kind: surface.Duration},
+	timeoutParam,
 }
 
-// tracked is what the schema check knows a name in a phase holds: a
-// surface, possibly derived, or a result object.
+// primitiveParams gives the parameters a call of p takes, the engine's
+// included, and how many of them may be passed positionally.
+func primitiveParams(p *surface.Primitive) ([]surface.Param, int) {
+	return append(slices.Clone(p.Params), engineParams...), len(p.Params)
+}
+
+// tracked is what the schema check knows a name or expression holds: a
+// surface, possibly derived, a primitive of one not yet called, or a
+// result object.
 type tracked struct {
 	surface string // the surface's name in config
 	typ     *surface.Type
+	prim    *surface.Primitive // set for a primitive referenced without a call
 	object  *surface.Object
 }
 
-// primitiveUse is a primitive call found in a phase.
+// isSurface says whether t is a surface, not one of its primitives.
+func (t tracked) isSurface() bool { return t.typ != nil && t.prim == nil }
+
+// primitiveUse is a primitive referenced in a phase, called or not.
 type primitiveUse struct {
 	surface string
 	prim    *surface.Primitive
@@ -53,72 +67,293 @@ type primitiveUse struct {
 
 // checkSchemas checks how each phase uses the surfaces it takes, against
 // their surface types: the primitives called and their arguments, and the
-// attributes of the result objects they return. It knows a name only
-// where the phase binds it once, from its parameters or a primitive call,
-// so it never reports a name the flow reuses for something else. It gives
-// the primitive calls it found.
+// attributes of the result objects they return. It follows a surface into
+// a local function when every call of it passes the same known surface or
+// object. It knows a name only where a function binds it once, from its
+// parameters or from an expression whose type it knows, so it never
+// reports a name the flow reuses for something else. It gives the
+// primitives referenced.
 func (c *checker) checkSchemas(f *syntax.File, types func(string) *surface.Type) []primitiveUse {
-	var uses []primitiveUse
+	s := &schemaScopes{types: types, defs: map[string]*syntax.DefStmt{}, scopes: map[*syntax.DefStmt]map[string]tracked{}}
 	for _, stmt := range f.Stmts {
-		def, ok := stmt.(*syntax.DefStmt)
-		if !ok || (def.Name.Name != setupPhase && def.Name.Name != verifyPhase) || len(def.Params) < 2 {
-			continue
+		if def, ok := stmt.(*syntax.DefStmt); ok {
+			s.defs[def.Name.Name] = def
+			s.order = append(s.order, def)
 		}
-		bound := bindings(def.Body)
-		scope := map[string]tracked{}
-		for _, p := range def.Params[1:] {
-			id, ok := p.(*syntax.Ident)
-			if !ok || bound[id.Name] > 0 {
-				continue
-			}
-			if t := types(id.Name); t != nil {
-				scope[id.Name] = tracked{surface: id.Name, typ: t}
-			}
-		}
-		// Results and derived surfaces, assigned once from a primitive call.
-		for _, body := range def.Body {
-			syntax.Walk(body, func(n syntax.Node) bool {
-				as, ok := n.(*syntax.AssignStmt)
-				if !ok || as.Op != syntax.EQ {
-					return true
-				}
-				lhs, ok := as.LHS.(*syntax.Ident)
-				if !ok || bound[lhs.Name] != 1 {
-					return true
-				}
-				s, prim := primitiveCall(as.RHS, scope)
-				switch {
-				case prim == nil:
-				case prim.Derives:
-					scope[lhs.Name] = tracked{surface: s.surface, typ: s.typ}
-				case prim.Returns != nil:
-					scope[lhs.Name] = tracked{object: prim.Returns}
-				}
-				return true
-			})
-		}
-		uses = append(uses, c.walkSchema(def.Body, scope)...)
+	}
+	s.findCalls(f)
+	var uses []primitiveUse
+	for _, def := range s.order {
+		uses = append(uses, c.walkSchema(def.Body, s.scope(def))...)
 	}
 	return uses
 }
 
-// primitiveCall gives, if e calls a known primitive on a surface in
-// scope, the surface and the primitive.
-func primitiveCall(e syntax.Expr, scope map[string]tracked) (tracked, *surface.Primitive) {
-	call, ok := e.(*syntax.CallExpr)
-	if !ok {
-		return tracked{}, nil
+// schemaScopes works out what the check knows the names of each top-level
+// function hold.
+type schemaScopes struct {
+	types  func(string) *surface.Type
+	defs   map[string]*syntax.DefStmt
+	order  []*syntax.DefStmt
+	scopes map[*syntax.DefStmt]map[string]tracked
+	// calls are the calls of each local function made directly in a
+	// top-level function's body.
+	calls map[string][]localCall
+	// opaque are the local functions the check cannot see every call of:
+	// used as a value, called from a nested function or at top level, or
+	// named by a local of a caller.
+	opaque map[string]bool
+}
+
+// localCall is a call of a local function made in caller's body.
+type localCall struct {
+	caller *syntax.DefStmt
+	call   *syntax.CallExpr
+}
+
+// isPhase says whether def is setup or verify.
+func isPhase(def *syntax.DefStmt) bool {
+	return def.Name.Name == setupPhase || def.Name.Name == verifyPhase
+}
+
+// isLocalFunc says whether name is a local function: a top-level function
+// of the flow other than a phase.
+func (s *schemaScopes) isLocalFunc(name string) bool {
+	def, ok := s.defs[name]
+	return ok && !isPhase(def)
+}
+
+// findCalls finds every call of each local function, and those whose
+// calls it cannot all see.
+func (s *schemaScopes) findCalls(f *syntax.File) {
+	s.calls = map[string][]localCall{}
+	s.opaque = map[string]bool{}
+	// walk finds the calls in root. A call made in a nested function, or
+	// with no caller, is not one the check can follow.
+	var walk func(root syntax.Node, caller *syntax.DefStmt, nested bool)
+	walk = func(root syntax.Node, caller *syntax.DefStmt, nested bool) {
+		syntax.Walk(root, func(n syntax.Node) bool {
+			switch n := n.(type) {
+			case *syntax.DefStmt:
+				for _, p := range n.Params {
+					walk(p, caller, true)
+				}
+				for _, stmt := range n.Body {
+					walk(stmt, caller, true)
+				}
+				return false
+			case *syntax.LambdaExpr:
+				for _, p := range n.Params {
+					walk(p, caller, true)
+				}
+				walk(n.Body, caller, true)
+				return false
+			case *syntax.CallExpr:
+				id, ok := n.Fn.(*syntax.Ident)
+				if !ok || !s.isLocalFunc(id.Name) {
+					return true
+				}
+				if nested || caller == nil {
+					s.opaque[id.Name] = true
+				} else {
+					s.calls[id.Name] = append(s.calls[id.Name], localCall{caller: caller, call: n})
+				}
+				for _, a := range n.Args {
+					walk(a, caller, nested)
+				}
+				return false
+			case *syntax.Ident:
+				if s.isLocalFunc(n.Name) {
+					s.opaque[n.Name] = true
+				}
+			}
+			return true
+		})
 	}
-	dot, ok := call.Fn.(*syntax.DotExpr)
-	if !ok {
-		return tracked{}, nil
+	for _, stmt := range f.Stmts {
+		caller, ok := stmt.(*syntax.DefStmt)
+		if !ok {
+			walk(stmt, nil, true)
+			continue
+		}
+		locals := bindings(caller.Body)
+		for _, p := range caller.Params {
+			if id := paramIdent(p); id != nil {
+				locals[id.Name]++
+			}
+			walk(p, nil, true)
+		}
+		for name := range locals {
+			if s.isLocalFunc(name) {
+				s.opaque[name] = true
+			}
+		}
+		for _, stmt := range caller.Body {
+			walk(stmt, caller, false)
+		}
 	}
-	x, ok := dot.X.(*syntax.Ident)
-	if !ok || scope[x.Name].typ == nil {
-		return tracked{}, nil
+}
+
+// scope gives what the check knows the names of def's body hold.
+func (s *schemaScopes) scope(def *syntax.DefStmt) map[string]tracked {
+	if scope, ok := s.scopes[def]; ok {
+		return scope
 	}
-	s := scope[x.Name]
-	return s, primitive(s.typ, dot.Name.Name)
+	// Until it is known, def's scope is empty, which ends recursion.
+	s.scopes[def] = map[string]tracked{}
+	params := map[string]tracked{}
+	if isPhase(def) {
+		if len(def.Params) >= 2 {
+			for _, p := range def.Params[1:] {
+				if id, ok := p.(*syntax.Ident); ok {
+					if t := s.types(id.Name); t != nil {
+						params[id.Name] = tracked{surface: id.Name, typ: t}
+					}
+				}
+			}
+		}
+	} else {
+		params = s.localParams(def)
+	}
+	scope := bodyScope(def.Body, params)
+	s.scopes[def] = scope
+	return scope
+}
+
+// localParams gives what the check knows a local function's parameters
+// hold: those that every call of it passes the same known surface or
+// object.
+func (s *schemaScopes) localParams(def *syntax.DefStmt) map[string]tracked {
+	params := map[string]tracked{}
+	calls := s.calls[def.Name.Name]
+	if s.opaque[def.Name.Name] || len(calls) == 0 {
+		return params
+	}
+	for i, p := range def.Params {
+		id, ok := p.(*syntax.Ident)
+		if !ok {
+			// A parameter with a default may not be passed, and those after
+			// * or ** are not positional.
+			break
+		}
+		var agreed tracked
+		for j, lc := range calls {
+			t, ok := typeOf(localArg(lc.call, i, id.Name), s.scope(lc.caller))
+			if !ok || (j > 0 && t != agreed) {
+				agreed = tracked{}
+				break
+			}
+			agreed = t
+		}
+		if agreed != (tracked{}) {
+			params[id.Name] = agreed
+		}
+	}
+	return params
+}
+
+// localArg gives the argument a call passes to the parameter at index i
+// named name, or nil when it passes none or passes arguments with * or **.
+func localArg(call *syntax.CallExpr, i int, name string) syntax.Expr {
+	var arg syntax.Expr
+	positional := 0
+	for _, a := range call.Args {
+		switch a := a.(type) {
+		case *syntax.UnaryExpr:
+			if a.Op == syntax.STAR || a.Op == syntax.STARSTAR {
+				return nil
+			}
+		case *syntax.BinaryExpr:
+			if a.Op == syntax.EQ {
+				if id, ok := a.X.(*syntax.Ident); ok && id.Name == name {
+					arg = a.Y
+				}
+				continue
+			}
+		}
+		if positional == i {
+			arg = a
+		}
+		positional++
+	}
+	return arg
+}
+
+// bodyScope gives what the check knows the names of a function body hold:
+// those of params the body does not rebind, and those it binds once from
+// an expression of known type.
+func bodyScope(body []syntax.Stmt, params map[string]tracked) map[string]tracked {
+	bound := bindings(body)
+	scope := map[string]tracked{}
+	for name, t := range params {
+		if bound[name] == 0 {
+			scope[name] = t
+		}
+	}
+	for _, stmt := range body {
+		syntax.Walk(stmt, func(n syntax.Node) bool {
+			as, ok := n.(*syntax.AssignStmt)
+			if !ok || as.Op != syntax.EQ {
+				return true
+			}
+			lhs, ok := as.LHS.(*syntax.Ident)
+			if !ok || bound[lhs.Name] != 1 {
+				return true
+			}
+			if t, ok := typeOf(as.RHS, scope); ok {
+				scope[lhs.Name] = t
+			}
+			return true
+		})
+	}
+	return scope
+}
+
+// typeOf gives what e holds, when the check knows it: a name in scope, a
+// primitive of a surface, or what calling a primitive gives.
+func typeOf(e syntax.Expr, scope map[string]tracked) (tracked, bool) {
+	switch e := e.(type) {
+	case *syntax.ParenExpr:
+		return typeOf(e.X, scope)
+	case *syntax.Ident:
+		t, ok := scope[e.Name]
+		return t, ok
+	case *syntax.DotExpr:
+		t, ok := typeOf(e.X, scope)
+		if !ok || !t.isSurface() {
+			return tracked{}, false
+		}
+		if p := primitive(t.typ, e.Name.Name); p != nil {
+			return tracked{surface: t.surface, typ: t.typ, prim: p}, true
+		}
+	case *syntax.CallExpr:
+		t, ok := typeOf(e.Fn, scope)
+		if !ok || t.prim == nil {
+			return tracked{}, false
+		}
+		switch {
+		case t.prim.Derives:
+			return tracked{surface: t.surface, typ: t.typ}, true
+		case t.prim.Returns != nil:
+			return tracked{object: t.prim.Returns}, true
+		}
+	}
+	return tracked{}, false
+}
+
+// exprName gives how messages name e.
+func exprName(e syntax.Expr) string {
+	switch e := e.(type) {
+	case *syntax.ParenExpr:
+		return exprName(e.X)
+	case *syntax.Ident:
+		return e.Name
+	case *syntax.DotExpr:
+		return exprName(e.X) + "." + e.Name.Name
+	case *syntax.CallExpr:
+		return exprName(e.Fn) + "(…)"
+	}
+	return "…"
 }
 
 func primitive(t *surface.Type, name string) *surface.Primitive {
@@ -159,6 +394,20 @@ func (c *checker) walkSchema(body []syntax.Stmt, scope map[string]tracked) []pri
 		}
 		uses = append(uses, c.walkSchema(body, inner)...)
 	}
+	// checkDot checks the attribute dot names, on an expression of known type,
+	// and records a primitive it references. For something callable, it
+	// gives its full name and parameters.
+	checkDot := func(dot *syntax.DotExpr) (params []surface.Param, positional int, fn string, ok bool) {
+		t, known := typeOf(dot.X, scope)
+		if !known || t.prim != nil {
+			return nil, 0, "", false
+		}
+		params, positional, fn, ok = c.attribute(t, exprName(dot.X), dot)
+		if ok && t.isSurface() {
+			uses = append(uses, primitiveUse{surface: t.surface, prim: primitive(t.typ, dot.Name.Name), pos: dot.Name.NamePos})
+		}
+		return params, positional, fn, ok
+	}
 	visit = func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.DefStmt:
@@ -168,35 +417,29 @@ func (c *checker) walkSchema(body []syntax.Stmt, scope map[string]tracked) []pri
 			nested(n.Params, []syntax.Stmt{&syntax.ReturnStmt{Result: n.Body}})
 			return false
 		case *syntax.CallExpr:
-			dot, ok := n.Fn.(*syntax.DotExpr)
-			if !ok {
-				return true
-			}
-			x, ok := dot.X.(*syntax.Ident)
-			if !ok {
-				return true
-			}
-			t, ok := scope[x.Name]
-			if !ok {
-				return true
-			}
-			if params, positional, fn, ok := c.attribute(t, x.Name, dot); ok {
-				c.checkArgs(fn, params, positional, n.Args, dot.Name.NamePos)
-				if t.typ != nil {
-					uses = append(uses, primitiveUse{surface: t.surface, prim: primitive(t.typ, dot.Name.Name), pos: dot.Name.NamePos})
+			switch fn := n.Fn.(type) {
+			case *syntax.DotExpr:
+				if params, positional, name, ok := checkDot(fn); ok {
+					c.checkArgs(name, params, positional, n.Args, fn.Name.NamePos)
 				}
+				syntax.Walk(fn.X, visit)
+			case *syntax.Ident:
+				// A call of a primitive through an alias.
+				if t, ok := scope[fn.Name]; ok && t.prim != nil {
+					params, positional := primitiveParams(t.prim)
+					c.checkArgs(t.surface+"."+t.prim.Name, params, positional, n.Args, fn.NamePos)
+				}
+			default:
+				syntax.Walk(n.Fn, visit)
 			}
 			for _, a := range n.Args {
 				syntax.Walk(a, visit)
 			}
 			return false
 		case *syntax.DotExpr:
-			if x, ok := n.X.(*syntax.Ident); ok {
-				if t, ok := scope[x.Name]; ok {
-					c.attribute(t, x.Name, n)
-					return false
-				}
-			}
+			checkDot(n)
+			syntax.Walk(n.X, visit)
+			return false
 		}
 		return true
 	}
@@ -213,7 +456,8 @@ func (c *checker) attribute(t tracked, name string, dot *syntax.DotExpr) (params
 	attr := dot.Name.Name
 	if t.typ != nil {
 		if p := primitive(t.typ, attr); p != nil {
-			return append(slices.Clone(p.Params), engineParams...), len(p.Params), name + "." + attr, true
+			params, positional := primitiveParams(p)
+			return params, positional, name + "." + attr, true
 		}
 		var names []string
 		for _, p := range t.typ.Primitives {
@@ -284,10 +528,12 @@ func distance(a, b string) int {
 // checkArgs checks a call's arguments against params, of which the first
 // maxPositional may be passed positionally, in order, and all by name:
 // unknown keywords, too many positional arguments, missing required
-// parameters and literals of the wrong kind. Arguments passed with * or **
+// parameters, parameters passed twice, literals of the wrong kind and
+// literal timeouts that are not positive. Arguments passed with * or **
 // are not counted.
 func (c *checker) checkArgs(fn string, params []surface.Param, maxPositional int, args []syntax.Expr, pos syntax.Position) {
 	given := map[string]bool{}
+	passed := map[string]bool{}
 	spread := false
 	positional := 0
 	for _, a := range args {
@@ -308,8 +554,14 @@ func (c *checker) checkArgs(fn string, params []surface.Param, maxPositional int
 					suggest(id.Name, paramList(params), "its parameters"))
 				continue
 			}
+			if passed[id.Name] {
+				c.add(problem.DuplicateParam, id.NamePos, fmt.Sprintf("%s gets %s both positionally and by name", fn, id.Name),
+					fmt.Sprintf("pass %s once, either in its position or as %s = …", id.Name, id.Name))
+				continue
+			}
+			passed[id.Name] = true
 			given[id.Name] = !isNone(a.Y)
-			c.checkKind(fn, params[i], a.Y)
+			c.checkArg(fn, params[i], a.Y)
 			continue
 		}
 		if positional == maxPositional {
@@ -320,8 +572,9 @@ func (c *checker) checkArgs(fn string, params []surface.Param, maxPositional int
 			continue
 		}
 		if positional < maxPositional {
+			passed[params[positional].Name] = true
 			given[params[positional].Name] = !isNone(a)
-			c.checkKind(fn, params[positional], a)
+			c.checkArg(fn, params[positional], a)
 		}
 		positional++
 	}
@@ -350,13 +603,53 @@ func paramList(params []surface.Param) []string {
 	return out
 }
 
+// checkArg checks a literal argument: its kind, and for the engine's
+// timeout= that it is positive, as the engine rejects any other.
+func (c *checker) checkArg(fn string, p surface.Param, arg syntax.Expr) {
+	if !c.checkKind(fn, p, arg) || p != timeoutParam {
+		return
+	}
+	if d, ok := literalDuration(arg); ok && d <= 0 {
+		start, _ := arg.Span()
+		c.add(problem.ParamValue, start, fmt.Sprintf("%s: timeout must be positive, got %s", fn, d),
+			`pass a positive duration such as "10s", or a number of seconds; leave timeout= out for the binding's default`)
+	}
+}
+
+// literalDuration gives the duration a literal argument converts to: a
+// number of seconds or a duration string.
+func literalDuration(e syntax.Expr) (time.Duration, bool) {
+	switch e := e.(type) {
+	case *syntax.Literal:
+		switch v := e.Value.(type) {
+		case int64:
+			return time.Duration(v) * time.Second, true
+		case float64:
+			return time.Duration(v * float64(time.Second)), true
+		case string:
+			d, err := time.ParseDuration(v)
+			return d, err == nil
+		}
+	case *syntax.UnaryExpr:
+		d, ok := literalDuration(e.X)
+		switch {
+		case !ok || e.Op == syntax.PLUS:
+			return d, ok
+		case e.Op == syntax.MINUS:
+			return -d, true
+		}
+	}
+	return 0, false
+}
+
 // checkKind checks a literal argument against the kinds its parameter
-// accepts, as the engine converts it at run time. It knows nothing of
-// arguments that are not literals.
-func (c *checker) checkKind(fn string, p surface.Param, arg syntax.Expr) {
+// accepts, as the engine converts it at run time, and says whether it is
+// of an accepted kind as far as it knows. It knows nothing of arguments
+// that are not literals.
+func (c *checker) checkKind(fn string, p surface.Param, arg syntax.Expr) bool {
 	got, lit := literalKind(arg)
 	if got == 0 {
-		return
+		return true
 	}
 	ok := false
 	switch got {
@@ -374,7 +667,7 @@ func (c *checker) checkKind(fn string, p surface.Param, arg syntax.Expr) {
 		ok = p.Kind&got != 0
 	}
 	if ok {
-		return
+		return true
 	}
 	start, _ := arg.Span()
 	hint := fmt.Sprintf("%s takes %s", p.Name, kindNames(p.Kind))
@@ -382,6 +675,7 @@ func (c *checker) checkKind(fn string, p surface.Param, arg syntax.Expr) {
 		hint += `, a duration such as "10s" or a number of seconds`
 	}
 	c.add(problem.ParamType, start, fmt.Sprintf("%s: %s wants %s, got %s", fn, p.Name, kindNames(p.Kind), kindNames(got)), hint)
+	return false
 }
 
 // literalKind gives the kind of a literal expression, and for a string

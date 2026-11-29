@@ -27,6 +27,12 @@ func checkSchema(t *testing.T, body string) assay.Problems {
 		"flows/f.star": "\"\"\"Uses surfaces.\"\"\"\n\ndef verify(ctx, shell, api, db):\n    ctx.step(\"s\")\n" + body}))
 }
 
+// checkSurfaceFlow checks a project with shellConfig holding the flow src.
+func checkSurfaceFlow(t *testing.T, src string) assay.Problems {
+	t.Helper()
+	return check(t, project(t, map[string]string{"config.yaml": shellConfig, "flows/f.star": src}))
+}
+
 func TestUnknownPrimitiveIsAProblem(t *testing.T) {
 	problems := checkSchema(t, "    shell.runn(\"ls\")\n")
 	p := wantProblem(t, problems, "unknown_primitive", flowFile, 5, 11)
@@ -149,5 +155,119 @@ func TestPrimitiveConfigCheckRunsUnderEnvOnly(t *testing.T) {
 	p := wantProblem(t, checkEnv(t, root, "local"), "primitive_unavailable", flowFile, 5, 8)
 	if !strings.Contains(p.Message, "local") || !strings.Contains(p.Message, "read") {
 		t.Errorf("message = %q, want it to name the environment and why", p.Message)
+	}
+}
+
+func TestAliasedPrimitiveIsCheckedUnderEnv(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": shellConfig,
+		"flows/f.star": "\"\"\"Writes.\"\"\"\n\ndef verify(ctx, db):\n    ctx.step(\"s\")\n    f = db.execute\n    f(\"DELETE FROM t\")\n"})
+	if problems := checkEnv(t, root, ""); len(problems) != 0 {
+		t.Fatalf("without env: problems = %v, want none", problems)
+	}
+	wantProblem(t, checkEnv(t, root, "local"), "primitive_unavailable", flowFile, 5, 12)
+}
+
+func TestChainedAndInlineUsesAreChecked(t *testing.T) {
+	wantProblem(t, checkSchema(t, "    api.with_headers({}).gett(\"/\")\n"), "unknown_primitive", flowFile, 5, 26)
+	p := wantProblem(t, checkSchema(t, "    expect(api.get(\"/\").stat, \"s\").to_equal(200)\n"), "unknown_attribute", flowFile, 5, 25)
+	if !strings.Contains(p.Hint, "status") {
+		t.Errorf("hint = %q, want it to suggest status", p.Hint)
+	}
+}
+
+func TestParamPassedTwiceIsAProblem(t *testing.T) {
+	p := wantProblem(t, checkSchema(t, "    shell.run(\"ls\", cmd = \"x\")\n"), "duplicate_param", flowFile, 5, 21)
+	if !strings.Contains(p.Message, "cmd") {
+		t.Errorf("message = %q, want it to name cmd", p.Message)
+	}
+}
+
+func TestNonPositiveTimeoutIsAProblem(t *testing.T) {
+	for name, arg := range map[string]string{"zero": "0", "negative": "-1", "negative duration": `"-5s"`, "zero float": "0.0"} {
+		t.Run(name, func(t *testing.T) {
+			wantProblem(t, checkSchema(t, "    shell.run(\"ls\", timeout = "+arg+")\n"), "param_value", flowFile, 5, 31)
+		})
+	}
+	if problems := checkSchema(t, "    shell.run(\"ls\", timeout = 0.5)\n"); len(problems) != 0 {
+		t.Fatalf("problems = %v, want none for a positive timeout", problems)
+	}
+}
+
+func TestSurfacePassedToALocalFunctionIsChecked(t *testing.T) {
+	src := `"""Uses a local function."""
+
+def fetch(ctx, client, path):
+    return client.gett(path)
+
+def wipe(d):
+    d.execute("DELETE FROM t")
+
+def verify(ctx, api, db):
+    ctx.step("s")
+    fetch(ctx, api, "/")
+    fetch(ctx, client = api, path = "/x")
+    wipe(db)
+`
+	root := project(t, map[string]string{"config.yaml": shellConfig, "flows/f.star": src})
+	wantProblem(t, check(t, root), "unknown_primitive", flowFile, 4, 19)
+	wantProblem(t, checkEnv(t, root, "local"), "primitive_unavailable", flowFile, 7, 7)
+}
+
+func TestLocalFunctionsWhoseArgumentsAreNotKnownAreNotChecked(t *testing.T) {
+	src := `"""Uses local functions the check cannot follow."""
+
+def mixed(x):
+    return x.anything
+
+def rebinds(x):
+    x = struct(anything = 1)
+    return x.anything
+
+def deferred(x):
+    x.anything()
+
+def nested(x):
+    return x.anything
+
+def shadowed(x):
+    return x.anything
+
+def defaulted(x = None):
+    return x.anything
+
+def aliased(x):
+    return x.anything
+
+def listed(x):
+    return x.anything
+
+def called_at_top(x):
+    return x.anything
+
+ALIAS = aliased
+FNS = [listed]
+TOP = called_at_top(struct(anything = 1))
+
+def verify(ctx, api, shell):
+    ctx.step("s")
+    mixed(api)
+    mixed(struct(anything = 1))
+    mixed(shell)
+    rebinds(api)
+    ctx.defer(deferred, api)
+    f = lambda: nested(api)
+    f()
+    shadowed = lambda x: x
+    shadowed(api)
+    defaulted()
+    defaulted(api)
+    aliased(api)
+    ALIAS(struct(anything = 1))
+    listed(api)
+    FNS[0](struct(anything = 1))
+    called_at_top(api)
+`
+	if problems := checkSurfaceFlow(t, src); len(problems) != 0 {
+		t.Fatalf("problems = %v, want none", problems)
 	}
 }

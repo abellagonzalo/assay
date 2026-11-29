@@ -74,6 +74,8 @@ const (
 	MissingParam     Code = "missing_param"
 	TooManyArgs      Code = "too_many_args"
 	ParamType        Code = "param_type"
+	ParamValue       Code = "param_value"
+	DuplicateParam   Code = "duplicate_param"
 	UnknownAttribute Code = "unknown_attribute"
 	SecretNotLiteral Code = "secret_not_literal"
 
@@ -136,6 +138,8 @@ var Registry = []Info{
 	{MissingParam, e, "a required parameter of the primitive or method is not passed"},
 	{TooManyArgs, e, "more positional arguments than the primitive or method has parameters"},
 	{ParamType, e, "a literal argument of a kind its parameter does not accept"},
+	{ParamValue, e, "a literal argument whose value its parameter does not accept, such as a timeout that is not positive"},
+	{DuplicateParam, e, "a parameter passed both positionally and by name"},
 	{UnknownAttribute, e, "an attribute names no field or method of the result object"},
 	{SecretNotLiteral, e, "ctx.secret takes a string literal, so the secrets a flow needs are known before it runs"},
 	{UnknownEnvironment, e, "the environment check --env names is not in config"},
