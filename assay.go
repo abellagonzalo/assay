@@ -505,7 +505,7 @@ func (o *openedSurfaces) close() {
 // statically. It returns Problems, as the error, when any problem blocks a
 // run.
 func (p *Project) load(selected []string) ([]*flow.Flow, error) {
-	flows, problems, err := p.checkFlows(selected)
+	flows, problems, err := p.checkFlows(selected, "")
 	if err != nil {
 		return nil, err
 	}
@@ -516,9 +516,10 @@ func (p *Project) load(selected []string) ([]*flow.Flow, error) {
 }
 
 // checkFlows loads the selected flows, or every flow when none is
-// selected, and gives every problem the static check finds in them. Only
-// flows without blocking problems are returned.
-func (p *Project) checkFlows(selected []string) ([]*flow.Flow, Problems, error) {
+// selected, and gives every problem the static check finds in them,
+// checking them against env too when it is set. Only flows without
+// blocking problems are returned.
+func (p *Project) checkFlows(selected []string, env string) ([]*flow.Flow, Problems, error) {
 	all, err := p.flowIDs()
 	if err != nil {
 		return nil, nil, err
@@ -547,13 +548,34 @@ func (p *Project) checkFlows(selected []string) ([]*flow.Flow, Problems, error) 
 			fmt.Sprintf("a surface is named %q, but verify's data parameter is reserved for what setup returns", dataSurface),
 			"rename the surface under surfaces: and in every environment"))
 	}
-	declared := func(name string) bool {
-		_, ok := p.cfg.Surfaces[name]
-		return ok && name != dataSurface
+	surfaces := flow.Surfaces{Type: func(name string) *surface.Type {
+		s, ok := p.cfg.Surfaces[name]
+		if !ok || name == dataSurface {
+			return nil
+		}
+		return s.Type
+	}}
+	if env != "" {
+		if bindings, ok := p.cfg.Environments[env]; ok {
+			surfaces.Env = &flow.Env{Name: env, Binding: func(name string) (any, bool) {
+				b, ok := bindings[name]
+				if !ok {
+					return nil, false
+				}
+				return b.Config, true
+			}}
+		} else {
+			hint := "add it under environments: in .assay/config.yaml; no environment is configured yet"
+			if len(p.cfg.Environments) > 0 {
+				hint = "environments are " + strings.Join(slices.Sorted(maps.Keys(p.cfg.Environments)), ", ")
+			}
+			problems = append(problems, problem.New(problem.UnknownEnvironment, p.configFile(), syntax.Position{},
+				fmt.Sprintf("there is no environment %q", env), hint))
+		}
 	}
 	var flows []*flow.Flow
 	for _, id := range ids {
-		f, found, err := flow.Load(id, p.root, p.flowPath(id), declared)
+		f, found, err := flow.Load(id, p.root, p.flowPath(id), surfaces)
 		if err != nil {
 			return nil, nil, err
 		}

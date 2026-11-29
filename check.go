@@ -46,6 +46,11 @@ func (ps Problems) Error() string {
 type CheckOptions struct {
 	// Flows are the ids of the flows to check. Empty means every flow.
 	Flows []string
+	// Env, if set, also checks the flows against this environment: it
+	// exists, the surfaces the flows use are bound there, and each
+	// primitive they call can be used with its binding. Even then, Check
+	// resolves no ${…} and opens nothing.
+	Env string
 }
 
 // Check checks the selected flows without touching any environment: it
@@ -57,6 +62,6 @@ func (p *Project) Check(ctx context.Context, opts CheckOptions) (Problems, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_, problems, err := p.checkFlows(opts.Flows)
+	_, problems, err := p.checkFlows(opts.Flows, opts.Env)
 	return problems, err
 }

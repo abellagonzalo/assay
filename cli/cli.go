@@ -30,9 +30,11 @@ const (
 const usage = `usage: assay <command> [arguments]
 
 commands:
-  check [selector...]
+  check [--env <env>] [selector...]
                   check flows statically, touching no environment; exits 1 if
-                  any problem blocks a run
+                  any problem blocks a run. --env also checks the flows
+                  against that environment's config: it exists, the surfaces
+                  they use are bound, and their primitives suit the bindings
   run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
       [--flow-timeout <d>] [selector...]
                   run flows against an environment (default: $ASSAY_ENV, then
@@ -147,8 +149,9 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 func checkCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assay check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	env := fs.String("env", "", "also check against this environment's config, still resolving no ${…} and connecting to nothing")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay check [selector...]\n")
+		fmt.Fprint(stderr, "usage: assay check [--env <env>] [selector...]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -179,7 +182,7 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 			return ExitFail
 		}
 	}
-	problems, err := p.Check(context.Background(), assay.CheckOptions{Flows: flows})
+	problems, err := p.Check(context.Background(), assay.CheckOptions{Flows: flows, Env: *env})
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		if errors.Is(err, assay.ErrUsage) {

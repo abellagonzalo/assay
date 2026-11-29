@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -67,11 +66,12 @@ type stepCall struct {
 }
 
 // Load parses and compiles the flow file at path, in the repo at root,
-// and checks it statically. It collects every problem it finds instead of
-// stopping at the first; declared says whether a surface is declared in
-// config. The flow is nil when any problem blocks it from running. The
-// error is for a file that cannot be read.
-func Load(id, root, path string, declared func(string) bool) (*Flow, []evidence.ProblemData, error) {
+// and checks it statically, against the surfaces config declares and, if
+// surfaces.Env is set, an environment's bindings. It collects every
+// problem it finds instead of stopping at the first. The flow is nil when
+// any problem blocks it from running. The error is for a file that cannot
+// be read.
+func Load(id, root, path string, surfaces Surfaces) (*Flow, []evidence.ProblemData, error) {
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		return nil, nil, err
@@ -103,21 +103,30 @@ func Load(id, root, path string, declared func(string) bool) (*Flow, []evidence.
 	c.checkFunctions(f)
 	setup := c.phaseParams(f, setupPhase)
 	verify := c.phaseParams(f, verifyPhase)
-	var surfaces []string
+	var used []param
+	seen := map[string]bool{}
 	for _, params := range [][]param{setup, verify} {
 		for _, p := range params {
-			if p.name == dataParam || slices.Contains(surfaces, p.name) {
+			if p.name == dataParam || seen[p.name] {
 				continue
 			}
-			surfaces = append(surfaces, p.name)
-			if !declared(p.name) {
+			seen[p.name] = true
+			if surfaces.Type(p.name) != nil {
+				used = append(used, p)
+			} else {
 				c.add(problem.UndeclaredSurface, p.pos,
 					fmt.Sprintf("phase parameter %q names no surface declared in config", p.name),
 					"declare it under surfaces: in .assay/config.yaml, or use one of the declared surfaces")
 			}
 		}
 	}
-	c.checkUIDPrefixes(f)
+	// load targets and resource paths are checked here once flows can
+	// load helpers and send resources.
+	c.checkCtxLiterals(f)
+	uses := c.checkSchemas(f, surfaces.Type)
+	if surfaces.Env != nil {
+		c.checkEnv(surfaces.Env, used, uses)
+	}
 	c.checkRecursion(f)
 	prog, err := starlark.FileProgram(f, predeclared.Has)
 	if err != nil {
@@ -126,7 +135,7 @@ func Load(id, root, path string, declared func(string) bool) (*Flow, []evidence.
 	if c.blocking() {
 		return nil, c.problems, nil
 	}
-	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: surfaces,
+	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: names(used),
 		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(f, verifyPhase), prog: prog}, c.problems, nil
 }
 

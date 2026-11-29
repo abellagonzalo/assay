@@ -68,6 +68,20 @@ const (
 	HeaderNotLiteral Code = "header_not_literal"
 	HeaderAssigned   Code = "header_assigned"
 
+	// Use of surfaces, checked against their surface types' schemas.
+	UnknownPrimitive Code = "unknown_primitive"
+	UnknownParam     Code = "unknown_param"
+	MissingParam     Code = "missing_param"
+	TooManyArgs      Code = "too_many_args"
+	ParamType        Code = "param_type"
+	UnknownAttribute Code = "unknown_attribute"
+	SecretNotLiteral Code = "secret_not_literal"
+
+	// The selected environment, checked by check --env.
+	UnknownEnvironment   Code = "unknown_environment"
+	UnboundSurface       Code = "unbound_surface"
+	PrimitiveUnavailable Code = "primitive_unavailable"
+
 	// Found while a flow runs.
 	ImplicitStep Code = "implicit_step"
 )
@@ -117,6 +131,16 @@ var Registry = []Info{
 	{HeaderTags, e, "flow(tags=) is not a list of distinct non-empty strings without spaces or commas"},
 	{HeaderNotLiteral, e, "a flow(...) argument is not a literal"},
 	{HeaderAssigned, e, "flow = flow(...) hides the header; call flow(...) on its own line"},
+	{UnknownPrimitive, e, "a call or attribute names no primitive of the surface's type"},
+	{UnknownParam, e, "a keyword argument names no parameter of the primitive or method"},
+	{MissingParam, e, "a required parameter of the primitive or method is not passed"},
+	{TooManyArgs, e, "more positional arguments than the primitive or method has parameters"},
+	{ParamType, e, "a literal argument of a kind its parameter does not accept"},
+	{UnknownAttribute, e, "an attribute names no field or method of the result object"},
+	{SecretNotLiteral, e, "ctx.secret takes a string literal, so the secrets a flow needs are known before it runs"},
+	{UnknownEnvironment, e, "the environment check --env names is not in config"},
+	{UnboundSurface, w, "the environment does not bind a surface the flow uses, so a run there skips the flow"},
+	{PrimitiveUnavailable, e, "a primitive the flow calls cannot be used with the environment's binding, e.g. a write on a read-only one"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},
 }
 

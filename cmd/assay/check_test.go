@@ -53,3 +53,17 @@ func TestCheckTakesSelectors(t *testing.T) {
 		t.Errorf("check nope: exit = %d, want 64\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
+
+func TestCheckEnvChecksTheEnvironment(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":   "version: 1\nsurfaces:\n  api: { type: http }\nenvironments:\n  local: {}\n",
+		".assay/flows/ok.star": "\"\"\"Calls the API.\"\"\"\n\ndef verify(ctx, api):\n    ctx.step(\"s\")\n    api.get(\"/\")\n",
+	})
+	if r := assay(t, root, "check", "--env", "missing"); r.code != 1 || !strings.Contains(r.stdout, "unknown_environment") {
+		t.Errorf("check --env missing: exit = %d, want 1 with unknown_environment\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	r := assay(t, root, "check", "--env", "local")
+	if r.code != 0 || !strings.Contains(r.stdout, "warning unbound_surface") {
+		t.Errorf("check --env local: exit = %d, want 0 with an unbound_surface warning\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}

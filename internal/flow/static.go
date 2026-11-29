@@ -67,10 +67,12 @@ func (c *checker) checkFunctions(f *syntax.File) {
 	}
 }
 
-// checkUIDPrefixes checks every ctx.uid call whose prefix is a string
-// literal against the uid prefix format. ctx is whatever a function names
-// its first parameter, as phases and helpers take ctx first.
-func (c *checker) checkUIDPrefixes(f *syntax.File) {
+// checkCtxLiterals checks the ctx calls whose argument must be a literal
+// for the check to know it: every ctx.uid prefix that is a string literal
+// against the uid prefix format, and every ctx.secret name, which must be
+// a string literal. ctx is whatever a function names its first parameter,
+// as phases and helpers take ctx first.
+func (c *checker) checkCtxLiterals(f *syntax.File) {
 	seen := map[syntax.Position]bool{}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		def, ok := n.(*syntax.DefStmt)
@@ -83,12 +85,29 @@ func (c *checker) checkUIDPrefixes(f *syntax.File) {
 		}
 		for _, stmt := range def.Body {
 			syntax.Walk(stmt, func(n syntax.Node) bool {
-				if lit := uidLiteral(n, ctx.Name); lit != nil && !seen[lit.TokenPos] {
-					seen[lit.TokenPos] = true
-					if prefix := lit.Value.(string); !uidPrefix.MatchString(prefix) {
-						c.add(problem.UIDPrefix, lit.TokenPos, fmt.Sprintf("uid prefix %q is not a lowercase letter followed by up to 11 lowercase letters or digits", prefix),
-							`a prefix matches [a-z][a-z0-9]{0,11}: a short lowercase name for what the uid names, such as ctx.uid("cust")`)
+				call, ok := ctxCall(n, ctx.Name)
+				if !ok || seen[call.Lparen] {
+					return true
+				}
+				seen[call.Lparen] = true
+				switch name := call.Fn.(*syntax.DotExpr).Name.Name; name {
+				case "uid":
+					if lit := stringLiteral(firstArg(call, "prefix")); lit != nil {
+						if prefix := lit.Value.(string); !uidPrefix.MatchString(prefix) {
+							c.add(problem.UIDPrefix, lit.TokenPos, fmt.Sprintf("uid prefix %q is not a lowercase letter followed by up to 11 lowercase letters or digits", prefix),
+								`a prefix matches [a-z][a-z0-9]{0,11}: a short lowercase name for what the uid names, such as ctx.uid("cust")`)
+						}
 					}
+				case "secret":
+					arg := firstArg(call, "name")
+					if arg == nil || stringLiteral(arg) != nil {
+						// A literal name is checked against secrets: here once
+						// the config declares secrets.
+						return true
+					}
+					start, _ := arg.Span()
+					c.add(problem.SecretNotLiteral, start, "ctx.secret takes the secret's name as a string literal",
+						`write the name itself, as in ctx.secret("api_token"), so that check knows which secrets the flow needs`)
 				}
 				return true
 			})
@@ -97,24 +116,26 @@ func (c *checker) checkUIDPrefixes(f *syntax.File) {
 	})
 }
 
-// uidLiteral gives the prefix of n if n is a call of <ctx>.uid with a
-// string literal prefix, or nil.
-func uidLiteral(n syntax.Node, ctx string) *syntax.Literal {
+// ctxCall gives n if it is a call of a method of ctx.
+func ctxCall(n syntax.Node, ctx string) (*syntax.CallExpr, bool) {
 	call, ok := n.(*syntax.CallExpr)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	dot, ok := call.Fn.(*syntax.DotExpr)
-	if !ok || dot.Name.Name != "uid" {
-		return nil
+	if !ok {
+		return nil, false
 	}
-	if x, ok := dot.X.(*syntax.Ident); !ok || x.Name != ctx {
-		return nil
-	}
+	x, ok := dot.X.(*syntax.Ident)
+	return call, ok && x.Name == ctx
+}
+
+// firstArg gives a call's first argument, passed positionally or as name.
+func firstArg(call *syntax.CallExpr, name string) syntax.Expr {
 	var arg syntax.Expr
 	for _, a := range call.Args {
 		if bin, ok := a.(*syntax.BinaryExpr); ok && bin.Op == syntax.EQ {
-			if id, ok := bin.X.(*syntax.Ident); ok && id.Name == "prefix" {
+			if id, ok := bin.X.(*syntax.Ident); ok && id.Name == name {
 				arg = bin.Y
 			}
 			continue
@@ -123,7 +144,12 @@ func uidLiteral(n syntax.Node, ctx string) *syntax.Literal {
 			arg = a
 		}
 	}
-	if lit, ok := arg.(*syntax.Literal); ok && lit.Token == syntax.STRING {
+	return arg
+}
+
+// stringLiteral gives e if it is a string literal.
+func stringLiteral(e syntax.Expr) *syntax.Literal {
+	if lit, ok := e.(*syntax.Literal); ok && lit.Token == syntax.STRING {
 		return lit
 	}
 	return nil
