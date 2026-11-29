@@ -32,8 +32,21 @@ type result struct {
 
 func assay(t *testing.T, dir string, args ...string) result {
 	t.Helper()
+	return assayEnv(t, dir, nil, args...)
+}
+
+// assayEnv runs assay in dir with env added to an environment that has no
+// ASSAY_ENV of its own.
+func assayEnv(t *testing.T, dir string, env []string, args ...string) result {
+	t.Helper()
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "ASSAY_ENV=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

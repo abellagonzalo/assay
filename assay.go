@@ -415,15 +415,25 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	return res, nil
 }
 
+// fallbackEnvironment gives the environment a run picks when it is given
+// none, ASSAY_ENV then defaults.environment, and which of the two named it.
+// Both are empty when neither is set. It does not look the environment up.
+func (p *Project) fallbackEnvironment() (env, source string) {
+	if env := os.Getenv(EnvVar); env != "" {
+		return env, EnvVar
+	}
+	if env := p.cfg.DefaultEnvironment; env != "" {
+		return env, "defaults.environment"
+	}
+	return "", ""
+}
+
 // environment picks the run's environment: opt, then ASSAY_ENV, then
 // defaults.environment. A config without environments needs none.
 func (p *Project) environment(opt string) (string, error) {
 	env := opt
 	if env == "" {
-		env = os.Getenv(EnvVar)
-	}
-	if env == "" {
-		env = p.cfg.DefaultEnvironment
+		env, _ = p.fallbackEnvironment()
 	}
 	if env == "" {
 		if len(p.cfg.Environments) == 0 {

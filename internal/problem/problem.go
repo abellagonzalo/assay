@@ -84,6 +84,9 @@ const (
 	UnboundSurface       Code = "unbound_surface"
 	PrimitiveUnavailable Code = "primitive_unavailable"
 
+	// The environment a run would use, which check without --env did not check.
+	EnvironmentNotChecked Code = "environment_not_checked"
+
 	// Found while a flow runs.
 	ImplicitStep Code = "implicit_step"
 )
@@ -92,6 +95,7 @@ const (
 const (
 	e = evidence.SeverityError
 	w = evidence.SeverityWarning
+	h = evidence.SeverityHint
 )
 
 // Registry lists every code, in the order the reference documents them.
@@ -145,6 +149,7 @@ var Registry = []Info{
 	{UnknownEnvironment, e, "the environment check --env names is not in config"},
 	{UnboundSurface, w, "the environment does not bind a surface the flow uses, so a run there skips the flow"},
 	{PrimitiveUnavailable, e, "a primitive the flow calls cannot be used with the environment's binding, e.g. a write on a read-only one"},
+	{EnvironmentNotChecked, h, "check ran without --env while ASSAY_ENV or defaults.environment names an environment, which it did not check"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},
 }
 

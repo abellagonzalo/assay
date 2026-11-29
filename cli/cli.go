@@ -34,7 +34,9 @@ commands:
                   check flows statically, touching no environment; exits 1 if
                   any problem blocks a run. --env also checks the flows
                   against that environment's config: it exists, the surfaces
-                  they use are bound, and their primitives suit the bindings
+                  they use are bound, and their primitives suit the bindings.
+                  Unlike run, check never falls back to $ASSAY_ENV or
+                  defaults.environment; it hints at the one it did not check
   run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
       [--flow-timeout <d>] [selector...]
                   run flows against an environment (default: $ASSAY_ENV, then
@@ -149,7 +151,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 func checkCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assay check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	env := fs.String("env", "", "also check against this environment's config, still resolving no ${…} and connecting to nothing")
+	env := fs.String("env", "", "also check against this environment's config, still resolving no ${…} and connecting to nothing; no fallback to $ASSAY_ENV or defaults.environment")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, "usage: assay check [--env <env>] [selector...]\n")
 		fs.PrintDefaults()

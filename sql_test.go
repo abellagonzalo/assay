@@ -31,6 +31,8 @@ var pg struct {
 }
 
 func TestMain(m *testing.M) {
+	// Tests pick their environment themselves, never from the shell.
+	os.Unsetenv(assay.EnvVar)
 	code := m.Run()
 	if pg.container != "" {
 		_ = exec.Command("docker", "rm", "-f", pg.container).Run()

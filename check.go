@@ -2,10 +2,14 @@ package assay
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
+	"go.starlark.net/syntax"
+
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/problem"
 )
 
 // Problem is one coded, located issue the engine reports so that an author
@@ -49,7 +53,10 @@ type CheckOptions struct {
 	// Env, if set, also checks the flows against this environment: it
 	// exists, the surfaces the flows use are bound there, and each
 	// primitive they call can be used with its binding. Even then, Check
-	// resolves no ${…} and opens nothing.
+	// resolves no ${…} and opens nothing. Unlike RunOptions.Env, an empty
+	// Env never falls back to ASSAY_ENV or defaults.environment: Check then
+	// makes no environment checks, and only adds an environment_not_checked
+	// hint naming the environment a run would use.
 	Env string
 }
 
@@ -63,5 +70,29 @@ func (p *Project) Check(ctx context.Context, opts CheckOptions) (Problems, error
 		return nil, err
 	}
 	_, problems, err := p.checkFlows(opts.Flows, opts.Env)
-	return problems, err
+	if err != nil {
+		return nil, err
+	}
+	if opts.Env == "" {
+		if hint, ok := p.environmentNotChecked(); ok {
+			problems = append(problems, hint)
+		}
+	}
+	return problems, nil
+}
+
+// environmentNotChecked gives a hint naming the environment a run would
+// pick, which a check without an environment did not check.
+func (p *Project) environmentNotChecked() (Problem, bool) {
+	env, source := p.fallbackEnvironment()
+	if env == "" {
+		return Problem{}, false
+	}
+	file := ""
+	if source != EnvVar {
+		file = p.configFile()
+	}
+	return problem.New(problem.EnvironmentNotChecked, file, syntax.Position{},
+		fmt.Sprintf("%s names environment %q, which this check did not check: check uses only --env", source, env),
+		fmt.Sprintf("pass --env %s to check the flows against it", env)), true
 }

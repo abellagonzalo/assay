@@ -348,6 +348,7 @@ func TestCheckRefusesAnUnknownFlow(t *testing.T) {
 }
 
 func TestCheckTouchesNoEnvironment(t *testing.T) {
+	t.Setenv(assay.EnvVar, "")
 	hits := 0
 	srv := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) { hits++ }))
 	defer srv.Close()
@@ -371,8 +372,8 @@ def verify(ctx, api, sh):
     sh.run("touch ` + marker + `")
 `,
 	}))
-	if len(problems) != 0 {
-		t.Fatalf("problems = %v, want none", problems)
+	if len(problems) != 1 || problems[0].Code != "environment_not_checked" || problems[0].Severity != assay.SeverityHint {
+		t.Fatalf("problems = %v, want only the environment_not_checked hint", problems)
 	}
 	if hits != 0 {
 		t.Errorf("Check made %d requests, want none", hits)

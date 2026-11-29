@@ -67,3 +67,79 @@ func TestCheckEnvChecksTheEnvironment(t *testing.T) {
 		t.Errorf("check --env local: exit = %d, want 0 with an unbound_surface warning\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
+
+func TestCheckHintsAtTheEnvironmentItDidNotCheck(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":   "version: 1\nenvironments:\n  local: {}\n  staging: {}\n",
+		".assay/flows/ok.star": passing,
+	})
+	r := assayEnv(t, root, []string{"ASSAY_ENV=staging"}, "check")
+	if r.code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	for _, want := range []string{"hint environment_not_checked:", `"staging"`, "ASSAY_ENV", "--env staging", "0 errors, 0 warnings, 1 hints"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("stdout does not contain %q:\n%s", want, r.stdout)
+		}
+	}
+}
+
+func TestCheckHintsOnlyWhenARunWouldPickAnEnvironment(t *testing.T) {
+	const envs = "environments:\n  local: {}\n  staging: {}\n"
+	const invalid = "def verify(ctx):\n    pass\n"
+	cases := map[string]struct {
+		config, flow string
+		env, args    []string
+		code         int
+		want, avoid  []string
+	}{
+		"defaults.environment": {
+			config: "version: 1\ndefaults: { environment: local }\n" + envs, flow: passing,
+			want: []string{".assay/config.yaml: hint environment_not_checked: defaults.environment", `"local"`, "--env local", "1 hints"},
+		},
+		"ASSAY_ENV over defaults.environment": {
+			config: "version: 1\ndefaults: { environment: local }\n" + envs, flow: passing,
+			env:   []string{"ASSAY_ENV=staging"},
+			want:  []string{"hint environment_not_checked: ASSAY_ENV", `"staging"`, "1 hints"},
+			avoid: []string{`"local"`, "defaults.environment names"},
+		},
+		"an environment the config lacks": {
+			config: "version: 1\n" + envs, flow: passing,
+			env:  []string{"ASSAY_ENV=prod"},
+			want: []string{"hint environment_not_checked:", `"prod"`},
+		},
+		"explicit --env": {
+			config: "version: 1\ndefaults: { environment: local }\n" + envs, flow: passing,
+			env: []string{"ASSAY_ENV=staging"}, args: []string{"--env", "local"},
+			want: []string{"no problems"}, avoid: []string{"environment_not_checked"},
+		},
+		"neither set": {
+			config: "version: 1\n" + envs, flow: passing,
+			want: []string{"no problems\n"}, avoid: []string{"environment_not_checked"},
+		},
+		"a blocking error": {
+			config: "version: 1\n" + envs, flow: invalid, code: 1,
+			env:  []string{"ASSAY_ENV=staging"},
+			want: []string{"error missing_docstring", "hint environment_not_checked", "1 errors, 0 warnings, 1 hints"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := writeProject(t, map[string]string{".assay/config.yaml": tc.config, ".assay/flows/f.star": tc.flow})
+			r := assayEnv(t, root, tc.env, append([]string{"check"}, tc.args...)...)
+			if r.code != tc.code {
+				t.Fatalf("exit = %d, want %d\nstdout: %s\nstderr: %s", r.code, tc.code, r.stdout, r.stderr)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(r.stdout, want) {
+					t.Errorf("stdout does not contain %q:\n%s", want, r.stdout)
+				}
+			}
+			for _, avoid := range tc.avoid {
+				if strings.Contains(r.stdout, avoid) {
+					t.Errorf("stdout contains %q:\n%s", avoid, r.stdout)
+				}
+			}
+		})
+	}
+}
