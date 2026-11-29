@@ -8,6 +8,18 @@ A reproducible engine for multi-surface QA flows: an LLM authors a flow, the eng
 One executable QA scenario, written in Starlark, that exercises the system under test across one or more surfaces and ends in a verdict.
 _Avoid_: Test script, test case, scenario file
 
+**Flow header**:
+The optional declaration at the top of a flow that sets its own timeout and its tags; a flow has at most one.
+_Avoid_: Metadata, decorator, front matter
+
+**Tag**:
+A name a flow declares in its header so that flows sharing a concern (e.g. `smoke`) can be selected together.
+_Avoid_: Label, category, marker
+
+**Selector**:
+How a run names the flows it should run: a flow's id, its path, or a glob over ids. A selection that matches no flow is a usage error, never an empty run.
+_Avoid_: Filter, pattern, query
+
 **Surface**:
 A named, typed channel through which a flow touches the system (terminal, HTTP, SQL), declared logically by the flow and bound concretely by the environment.
 _Avoid_: Driver, adapter, target
