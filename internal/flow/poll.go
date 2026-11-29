@@ -3,6 +3,7 @@ package flow
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.starlark.net/starlark"
@@ -11,6 +12,30 @@ import (
 	"github.com/abellagonzalo/assay/evidence"
 	"github.com/abellagonzalo/assay/surface"
 )
+
+// maxShort is how many characters of a value its short form keeps.
+const maxShort = 200
+
+// shortForm gives a value as poll messages and evidence show it: its
+// Starlark form, without a result object's map and bytes fields (an HTTP
+// response's headers and raw body), cut to maxShort characters.
+func shortForm(v starlark.Value) string {
+	s := v.String()
+	if o, ok := v.(*objectValue); ok {
+		var fields []string
+		for _, f := range o.v.Object.Fields {
+			if f.Kind == surface.Map || f.Kind == surface.Bytes {
+				continue
+			}
+			fields = append(fields, f.Name+"="+toStarlark(o.v.Fields[f.Name]).String())
+		}
+		s = o.v.Object.Name + "(" + strings.Join(fields, ", ") + ")"
+	}
+	if r := []rune(s); len(r) > maxShort {
+		return string(r[:maxShort]) + "…"
+	}
+	return s
+}
 
 // The poll defaults: how long a poll may wait, and how long it waits
 // between attempts.
@@ -40,8 +65,9 @@ func (d *durationArg) Unpack(v starlark.Value) error {
 
 // pollBuiltin implements poll(fn, until=pred, timeout=, interval=, check=):
 // it calls fn until pred judges what fn returned true, waiting interval
-// between attempts, for at most timeout. Each attempt is recorded as an
-// expect event carrying its number.
+// between attempts, for at most timeout. Each attempt is recorded as a
+// poll_attempt event; the events made during it carry its number. The
+// surface calls fn makes run with at most the poll's remaining time.
 //
 // A protocol or transport failure inside fn is a non-match. A poll that
 // runs out ends the flow with fail, citing its last attempt; with
@@ -86,14 +112,19 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 		st.rec.Finish(evidence.PollFinished, start, finished)
 	}
 
+	active := &activePoll{deadline: start.Add(p.timeout)}
+	if n := len(st.polls); n > 0 && st.polls[n-1].deadline.Before(active.deadline) {
+		active.deadline = st.polls[n-1].deadline
+	}
 	outer := st.rec.Attempt
-	st.inPoll++
+	st.polls = append(st.polls, active)
 	defer func() {
-		st.inPoll--
+		st.polls = st.polls[:len(st.polls)-1]
 		st.rec.Attempt = outer
 	}()
 	for n := 1; ; n++ {
 		st.rec.Attempt = n
+		active.calls = nil
 		a, err := p.attempt(thread)
 		if err != nil {
 			st.rec.Attempt = outer
@@ -105,16 +136,15 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 			finish(evidence.PollError)
 			return nil, err
 		}
-		last := a.matched || time.Since(start)+p.interval > p.timeout
-		p.record(thread, st, a, last)
+		p.record(st, seq, n, start, a, active.calls)
 		st.rec.Attempt = outer
-		finished.Attempts, finished.Value = n, toGo(a.value)
+		finished.Attempts, finished.Value = n, a.short()
 
 		if a.matched {
 			finish(evidence.PollMatched)
 			return p.result(a, n), nil
 		}
-		if last {
+		if time.Now().Add(p.interval).After(active.deadline) {
 			finish(evidence.PollExhausted)
 			if !p.check {
 				return p.result(a, n), nil
@@ -156,24 +186,27 @@ func (p *poll) attempt(thread *starlark.Thread) (attempt, error) {
 	return attempt{value: v, matched: bool(matched)}, nil
 }
 
-// record emits the expect event for attempt a. Its judgement is the
-// flow's failure only when it is the last attempt of a poll with
-// check=True.
-func (p *poll) record(thread *starlark.Thread, st *state, a attempt, last bool) {
-	data := &evidence.ExpectData{
-		Label:   "poll until " + p.until.Name(),
-		Matcher: "until",
-		Actual:  toGo(a.value),
-		OK:      a.matched,
+// record emits the poll_attempt event for attempt n of the poll started
+// by the poll_started poll at start: a, and the calls it made.
+func (p *poll) record(st *state, poll int64, n int, start time.Time, a attempt, calls []int64) {
+	st.rec.Emit(evidence.PollAttempt, &evidence.PollAttemptData{
+		Poll:      poll,
+		Attempt:   n,
+		ElapsedMS: time.Since(start).Milliseconds(),
+		Matched:   a.matched,
+		Value:     a.short(),
+		Failure:   a.failure,
+		Calls:     append([]int64{}, calls...),
+	})
+}
+
+// short gives the short form of what the attempt's fn returned, or "" when
+// it failed.
+func (a attempt) short() string {
+	if a.failure != "" {
+		return ""
 	}
-	if !a.matched {
-		data.Message = a.describe()
-		if !last || !p.check {
-			notFinal := false
-			data.Final = &notFinal
-		}
-	}
-	st.emitWork(thread, evidence.Expect, data)
+	return shortForm(a.value)
 }
 
 // describe says how a non-matching attempt went.
@@ -181,7 +214,7 @@ func (a attempt) describe() string {
 	if a.failure != "" {
 		return "failed: " + a.failure
 	}
-	return "returned " + a.value.String() + ", which until did not match"
+	return "returned " + a.short() + ", which until did not match"
 }
 
 // result gives what poll returns: the value that matched or, with

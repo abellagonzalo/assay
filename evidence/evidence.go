@@ -49,9 +49,11 @@ const (
 	DeferRegistered Type = "defer_registered"
 	CleanupFinished Type = "cleanup_finished"
 	Finding         Type = "finding"
-	// PollStarted and PollFinished bracket a poll; the events of each of
-	// its attempts carry the attempt's number.
+	// PollStarted and PollFinished bracket a poll, and PollAttempt records
+	// how each of its attempts went; the events of each attempt carry the
+	// attempt's number.
 	PollStarted  Type = "poll_started"
+	PollAttempt  Type = "poll_attempt"
 	PollFinished Type = "poll_finished"
 )
 
@@ -281,10 +283,8 @@ type CallFinishedData struct {
 // ExpectData is the payload of an expect event: one expectation, the value
 // it observed in full, and whether it held. Message explains a failure;
 // Paths lists, for a failed to_equal, every path where actual and expected
-// differ. An expect event inside a poll judges one attempt with the
-// poll's until predicate; Final is false when that judgement is not the
-// flow's failure: an attempt the poll went on after, or any attempt of a
-// poll with check=False.
+// differ. Every expect event is an assertion the flow made; a poll's
+// attempts are recorded as poll_attempt events instead.
 type ExpectData struct {
 	Label    string   `json:"label"`
 	Matcher  string   `json:"matcher"`
@@ -294,7 +294,6 @@ type ExpectData struct {
 	OK       bool     `json:"ok"`
 	Message  string   `json:"message,omitempty"`
 	Paths    []string `json:"paths,omitempty"`
-	Final    *bool    `json:"final,omitempty"`
 }
 
 // PollStartedData is the payload of a poll_started event: how long the
@@ -317,14 +316,30 @@ const (
 	PollError     PollOutcome = "error"
 )
 
+// PollAttemptData is the payload of a poll_attempt event: how one attempt
+// of a poll went. Poll is the seq of its poll_started, Attempt counts from
+// 1 and ElapsedMS is the time since the poll started. Exactly one of Value,
+// the short form of what the poll's fn returned, and Failure, why a
+// surface call in fn failed, is set. Calls are the seqs of the
+// call_started events made during the attempt.
+type PollAttemptData struct {
+	Poll      int64   `json:"poll"`
+	Attempt   int     `json:"attempt"`
+	ElapsedMS int64   `json:"elapsed_ms"`
+	Matched   bool    `json:"matched"`
+	Value     string  `json:"value,omitempty"`
+	Failure   string  `json:"failure,omitempty"`
+	Calls     []int64 `json:"calls"`
+}
+
 // PollFinishedData is the payload of a poll_finished event. Poll is the
 // seq of its poll_started; Attempts counts the attempts made and Value is
-// what the last one returned.
+// the short form of what the last one returned.
 type PollFinishedData struct {
 	Poll     int64       `json:"poll"`
 	Outcome  PollOutcome `json:"outcome"`
 	Attempts int         `json:"attempts"`
-	Value    any         `json:"value,omitempty"`
+	Value    string      `json:"value,omitempty"`
 	Error    string      `json:"error,omitempty"`
 }
 
@@ -362,6 +377,8 @@ func newPayload(t Type) any {
 		return &FindingData{}
 	case PollStarted:
 		return &PollStartedData{}
+	case PollAttempt:
+		return &PollAttemptData{}
 	case PollFinished:
 		return &PollFinishedData{}
 	}

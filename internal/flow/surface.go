@@ -113,6 +113,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	}
 
 	st := stateOf(thread)
+	timeout = st.capTimeout(timeout)
 	recorded := map[string]any{"check": check, "timeout": timeout.String()}
 	for k, a := range goArgs {
 		recorded[k] = a
@@ -120,6 +121,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	seq := st.emitWork(thread, evidence.CallStarted, &evidence.CallStartedData{
 		Surface: v.s.Name, Type: v.s.Type.Name, Primitive: p.Name, Args: recorded,
 	})
+	st.called(seq)
 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)

@@ -41,7 +41,7 @@ func timeModule() *starlarkstruct.Module {
 // notInPoll refuses fn, which must not run inside a poll callback: there,
 // until= is a bool predicate, and expect comes after poll returns.
 func notInPoll(thread *starlark.Thread, fn string) error {
-	if stateOf(thread).inPoll > 0 {
+	if len(stateOf(thread).polls) > 0 {
 		return fmt.Errorf("%s cannot be called inside a poll callback; make until= return a bool and call expect, ctx.step or ctx.defer after poll returns", fn)
 	}
 	return nil

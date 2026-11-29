@@ -417,8 +417,34 @@ type state struct {
 	cleanups    []deferred
 	inCleanup   bool
 	cleanupSite syntax.Position
-	// inPoll counts the polls whose callbacks are running.
-	inPoll int
+	// polls are the polls whose callbacks are running, innermost last.
+	polls []*activePoll
+}
+
+// activePoll is a poll whose callbacks are running: when it must end, and
+// the seqs of the calls its current attempt has made.
+type activePoll struct {
+	deadline time.Time
+	calls    []int64
+}
+
+// capTimeout gives the timeout a surface call runs with: its own, or the
+// time left before the innermost running poll must end, if that is
+// shorter. An inner poll's deadline never passes an outer one's.
+func (st *state) capTimeout(timeout time.Duration) time.Duration {
+	if len(st.polls) == 0 {
+		return timeout
+	}
+	left := time.Until(st.polls[len(st.polls)-1].deadline).Round(time.Millisecond)
+	return max(min(timeout, left), time.Millisecond)
+}
+
+// called notes a call_started, seq, in the current attempt of every
+// running poll.
+func (st *state) called(seq int64) {
+	for _, p := range st.polls {
+		p.calls = append(p.calls, seq)
+	}
 }
 
 // callerPos gives where the builtin running on thread was called from: its

@@ -16,7 +16,8 @@ import (
 )
 
 // pollEvents gives the poll_started and poll_finished events of a run, and
-// the expect events recorded for its attempts, in order.
+// the poll_attempt events recorded for its attempts, in order. A poll
+// records no expect event of its own.
 func pollEvents(t *testing.T, events []evidence.Event) (started, finished *evidence.Event, attempts []evidence.Event) {
 	t.Helper()
 	for i := range events {
@@ -26,8 +27,10 @@ func pollEvents(t *testing.T, events []evidence.Event) (started, finished *evide
 			started = e
 		case e.Type == evidence.PollFinished:
 			finished = e
-		case e.Type == evidence.Expect && e.Attempt > 0:
+		case e.Type == evidence.PollAttempt:
 			attempts = append(attempts, *e)
+		case e.Type == evidence.Expect && e.Attempt > 0:
+			t.Errorf("e%d: the poll recorded an expect event for attempt %d", e.Seq, e.Attempt)
 		}
 	}
 	if started == nil || finished == nil {
@@ -51,21 +54,23 @@ def verify(ctx):
 	if v.Verdict != assay.VerdictPass {
 		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
 	}
-	_, finished, attempts := pollEvents(t, events)
+	started, finished, attempts := pollEvents(t, events)
 	if len(attempts) != 3 {
 		t.Fatalf("attempts recorded = %d, want 3", len(attempts))
 	}
+	var elapsed int64 = -1
 	for i, e := range attempts {
-		d := e.Payload.(*evidence.ExpectData)
-		if e.Attempt != i+1 || d.Actual != float64(i+1) || d.OK != (i == 2) {
-			t.Errorf("attempt %d = #%d actual %v ok %v", i+1, e.Attempt, d.Actual, d.OK)
+		d := e.Payload.(*evidence.PollAttemptData)
+		if d.Poll != started.Seq || d.Attempt != i+1 || e.Attempt != i+1 || d.Value != fmt.Sprint(i+1) || d.Matched != (i == 2) || d.Failure != "" {
+			t.Errorf("attempt %d = #%d %+v", i+1, e.Attempt, d)
 		}
-		if wantFinal := i == 2; d.Final != nil && *d.Final != wantFinal || d.Final == nil && !wantFinal {
-			t.Errorf("attempt %d final = %v, want %v", i+1, d.Final, wantFinal)
+		if d.ElapsedMS < elapsed {
+			t.Errorf("attempt %d elapsed_ms %d went back from %d", i+1, d.ElapsedMS, elapsed)
 		}
+		elapsed = d.ElapsedMS
 	}
 	fd := finished.Payload.(*evidence.PollFinishedData)
-	if fd.Outcome != evidence.PollMatched || fd.Attempts != 3 || fd.Value != float64(3) || finished.DurationMS == nil {
+	if fd.Outcome != evidence.PollMatched || fd.Attempts != 3 || fd.Value != "3" || finished.DurationMS == nil {
 		t.Errorf("poll_finished = %+v", fd)
 	}
 }
@@ -84,17 +89,16 @@ def verify(ctx):
 	}
 	_, finished, attempts := pollEvents(t, events)
 	fd := finished.Payload.(*evidence.PollFinishedData)
-	last := fmt.Sprintf("pending-%d", len(attempts))
-	if !strings.Contains(v.Reason, `returned "`+last+`"`) {
+	last := fmt.Sprintf(`"pending-%d"`, len(attempts))
+	if !strings.Contains(v.Reason, `returned `+last+`,`) {
 		t.Errorf("reason %q does not cite the last attempt's %q", v.Reason, last)
 	}
 	if fd.Outcome != evidence.PollExhausted || fd.Attempts != len(attempts) || fd.Value != last || len(attempts) < 2 {
 		t.Errorf("poll_finished = %+v after %d attempts", fd, len(attempts))
 	}
 	for i, e := range attempts {
-		final := e.Payload.(*evidence.ExpectData).Final
-		if isLast := i == len(attempts)-1; isLast != (final == nil) {
-			t.Errorf("attempt %d final = %v; only the last should be final", i+1, final)
+		if d := e.Payload.(*evidence.PollAttemptData); d.Matched || d.Value != fmt.Sprintf(`"pending-%d"`, i+1) {
+			t.Errorf("attempt %d = %+v, want a non-match", i+1, d)
 		}
 	}
 }
@@ -112,11 +116,9 @@ def verify(ctx):
 	if v.Verdict != assay.VerdictPass {
 		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
 	}
-	_, _, attempts := pollEvents(t, events)
-	for i, e := range attempts {
-		if f := e.Payload.(*evidence.ExpectData).Final; f == nil || *f {
-			t.Errorf("attempt %d final = %v; with check=False no attempt is the flow's failure", i+1, f)
-		}
+	_, finished, attempts := pollEvents(t, events)
+	if fd := finished.Payload.(*evidence.PollFinishedData); fd.Outcome != evidence.PollExhausted || fd.Attempts != len(attempts) {
+		t.Errorf("poll_finished = %+v after %d attempts", fd, len(attempts))
 	}
 }
 
@@ -142,8 +144,8 @@ def verify(ctx, shell):
 	}
 	_, _, attempts := pollEvents(t, readEvents(t, res.RunDir))
 	for i, e := range attempts[:2] {
-		if d := e.Payload.(*evidence.ExpectData); d.OK || !strings.Contains(d.Message, "exit") {
-			t.Errorf("attempt %d = %+v, want a non-match citing the failed command", i+1, d)
+		if d := e.Payload.(*evidence.PollAttemptData); d.Matched || d.Value != "" || !strings.Contains(d.Failure, "exit") {
+			t.Errorf("attempt %d = %+v, want a non-match citing the failed command, with no value", i+1, d)
 		}
 	}
 }
@@ -175,9 +177,13 @@ def verify(ctx, api):
 	}
 	events := readEvents(t, res.RunDir)
 	var callAttempts []int
+	var callsStarted [][]int64
 	for _, e := range events {
 		if e.Type == evidence.CallStarted || e.Type == evidence.CallFinished {
 			callAttempts = append(callAttempts, e.Attempt)
+		}
+		if e.Type == evidence.CallStarted {
+			callsStarted = append(callsStarted, []int64{e.Seq})
 		}
 	}
 	if want := []int{1, 1, 2, 2, 3, 3}; !slices.Equal(callAttempts, want) {
@@ -187,7 +193,12 @@ def verify(ctx, api):
 	if fd := finished.Payload.(*evidence.PollFinishedData); fd.Attempts != 3 || len(attempts) != 3 {
 		t.Errorf("poll_finished = %+v, want a match on attempt 3", fd)
 	}
-	if d := attempts[0].Payload.(*evidence.ExpectData); d.OK || !strings.Contains(d.Message, "failed: ") {
+	for i, e := range attempts {
+		if d := e.Payload.(*evidence.PollAttemptData); !slices.Equal(d.Calls, callsStarted[i]) {
+			t.Errorf("attempt %d calls = %v, want %v", i+1, d.Calls, callsStarted[i])
+		}
+	}
+	if d := attempts[0].Payload.(*evidence.PollAttemptData); d.Matched || d.Failure == "" || d.Value != "" {
 		t.Errorf("attempt 1 = %+v, want a non-match citing the transport failure", d)
 	}
 }
@@ -299,6 +310,170 @@ def verify(ctx):
     expect(str(time.second * 90), "duration").to_equal("1m30s")
     expect(hasattr(time, "now"), "time.now").to_equal(False)
 `)
+	if v.Verdict != assay.VerdictPass {
+		t.Errorf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+}
+
+// slowServer answers after 3s, or when the client gives up.
+func slowServer(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// callTimeouts gives the timeout each call_started recorded.
+func callTimeouts(t *testing.T, events []evidence.Event) []time.Duration {
+	t.Helper()
+	var out []time.Duration
+	for _, e := range events {
+		if e.Type != evidence.CallStarted {
+			continue
+		}
+		d, err := time.ParseDuration(e.Payload.(*evidence.CallStartedData).Args["timeout"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+func TestPollTimeoutBoundsTheCallsInsideIt(t *testing.T) {
+	for _, check := range []string{"True", "False"} {
+		t.Run("check="+check, func(t *testing.T) {
+			srv := slowServer(t)
+			root := project(t, map[string]string{"config.yaml": httpConfig(srv.URL, ""), "flows/flow.star": `"""The service is too slow."""
+
+def verify(ctx, api):
+    ctx.step("Wait")
+    r = poll(lambda: api.get("/slow"), until = lambda r: r.status == 200, timeout = "1s", interval = "100ms", check = ` + check + `)
+    expect(r.matched, "matched").to_equal(False)
+`})
+			start := time.Now()
+			res := runWith(t, root, assay.RunOptions{})
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("run took %s, want the poll to end within about 1s", took)
+			}
+			v := flowVerdict(t, res)
+			if check == "True" && (v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, "poll exhausted")) {
+				t.Errorf("verdict = %q (%s), want fail: poll exhausted", v.Verdict, v.Reason)
+			}
+			if check == "False" && v.Verdict != assay.VerdictPass {
+				t.Errorf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+			}
+			events := readEvents(t, res.RunDir)
+			_, finished, _ := pollEvents(t, events)
+			if fd := finished.Payload.(*evidence.PollFinishedData); fd.Outcome != evidence.PollExhausted {
+				t.Errorf("poll_finished = %+v, want exhausted", fd)
+			}
+			timeouts := callTimeouts(t, events)
+			if len(timeouts) == 0 || timeouts[0] > time.Second {
+				t.Errorf("calls ran with timeouts %v, want at most 1s", timeouts)
+			}
+		})
+	}
+}
+
+func TestACallInsideAPollKeepsAShorterTimeoutOfItsOwn(t *testing.T) {
+	srv := slowServer(t)
+	root := project(t, map[string]string{"config.yaml": httpConfig(srv.URL, ""), "flows/flow.star": `"""Each attempt gives up quickly."""
+
+def verify(ctx, api):
+    ctx.step("Wait")
+    poll(lambda: api.get("/slow", timeout = "100ms"), until = lambda r: r.status == 200, timeout = "1s", interval = "1ms", check = False)
+`})
+	res := runWith(t, root, assay.RunOptions{})
+	timeouts := callTimeouts(t, readEvents(t, res.RunDir))
+	if len(timeouts) < 2 || timeouts[0] != 100*time.Millisecond {
+		t.Errorf("calls ran with timeouts %v, want the first at its own 100ms", timeouts)
+	}
+}
+
+func TestPollTimeoutBoundsCallsOfEverySurfaceType(t *testing.T) {
+	cases := map[string]struct {
+		config func(t *testing.T) string
+		fn     string
+	}{
+		"terminal": {func(*testing.T) string { return terminalConfig }, `shell.run("sleep 3")`},
+		"sql":      {func(t *testing.T) string { return sqlConfig(postgresDB(t, ""), "") }, `db.query("SELECT pg_sleep(3)")`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			surface := strings.SplitN(tc.fn, ".", 2)[0]
+			root := project(t, map[string]string{"config.yaml": tc.config(t), "flows/flow.star": `"""The command is too slow."""
+
+def verify(ctx, ` + surface + `):
+    ctx.step("Wait")
+    poll(lambda: ` + tc.fn + `, until = lambda r: True, timeout = "1s", check = False)
+`})
+			start := time.Now()
+			res := runWith(t, root, assay.RunOptions{})
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("run took %s, want the poll to end within about 1s", took)
+			}
+			if v := flowVerdict(t, res); v.Verdict != assay.VerdictPass {
+				t.Errorf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+			}
+			events := readEvents(t, res.RunDir)
+			_, _, attempts := pollEvents(t, events)
+			if d := attempts[0].Payload.(*evidence.PollAttemptData); d.Matched || !strings.Contains(d.Failure, "scope: call") {
+				t.Errorf("attempt 1 = %+v, want a call-scope timeout", d)
+			}
+			if timeouts := callTimeouts(t, events); len(timeouts) == 0 || timeouts[0] > time.Second {
+				t.Errorf("calls ran with timeouts %v, want at most 1s", timeouts)
+			}
+		})
+	}
+}
+
+func TestExhaustedHTTPPollCitesTheStatusAndTheStartOfTheBody(t *testing.T) {
+	body := strings.Repeat("b", 1000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Internal-Token", "tok-123")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	root := project(t, map[string]string{"config.yaml": httpConfig(srv.URL, ""), "flows/flow.star": `"""The service never comes up."""
+
+def verify(ctx, api):
+    ctx.step("Wait")
+    poll(lambda: api.get("/health", check = False), until = lambda r: r.status == 200, timeout = "50ms", interval = "10ms")
+`})
+	res := runWith(t, root, assay.RunOptions{})
+	v := flowVerdict(t, res)
+	if v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, `returned HttpResponse(status=503, text="bbb`) {
+		t.Fatalf("verdict = %q (%s), want fail citing the status and body", v.Verdict, v.Reason)
+	}
+	if strings.Contains(v.Reason, "tok-123") || strings.Contains(v.Reason, body[:300]) {
+		t.Errorf("reason %q gives headers or more than about 200 characters of body", v.Reason)
+	}
+	_, finished, _ := pollEvents(t, readEvents(t, res.RunDir))
+	fd := finished.Payload.(*evidence.PollFinishedData)
+	if n := len([]rune(fd.Value)); n > 201 || !strings.HasSuffix(fd.Value, "…") || !strings.Contains(v.Reason, fd.Value) {
+		t.Errorf("poll_finished.value = %q (%d characters), want the same short form the reason gives", fd.Value, n)
+	}
+}
+
+func TestAnInnerPollEndsWhenTheOuterPollMust(t *testing.T) {
+	start := time.Now()
+	v, _ := runFlow(t, `"""A poll inside a poll."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    inner = lambda: poll(lambda: 1, until = lambda n: False, timeout = "30s", interval = "50ms", check = False)
+    r = poll(inner, until = lambda r: r.matched, timeout = "300ms", check = False)
+    expect(r.matched, "matched").to_equal(False)
+`)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("run took %s, want the inner poll to end with the outer one's 300ms", took)
+	}
 	if v.Verdict != assay.VerdictPass {
 		t.Errorf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
 	}
