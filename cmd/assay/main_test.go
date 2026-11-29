@@ -120,16 +120,56 @@ func TestRunSelectsFlowsById(t *testing.T) {
 	}
 }
 
+func TestRunSelectsByGlobPathAndTag(t *testing.T) {
+	smoke := strings.Replace(passing, "\n\ndef", "\n\nflow(tags = [\"smoke\"])\n\ndef", 1)
+	money := strings.Replace(passing, "\n\ndef", "\n\nflow(tags = [\"money\"])\n\ndef", 1)
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":                "version: 1\n",
+		".assay/flows/checkout/pay.star":    smoke,
+		".assay/flows/checkout/tax.star":    money,
+		".assay/flows/checkout/eu/vat.star": passing,
+		".assay/flows/bad.star":             failing,
+	})
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"glob", []string{"checkout/*"}, []string{"checkout/pay", "checkout/tax"}},
+		{"recursive glob", []string{"checkout/**"}, []string{"checkout/eu/vat", "checkout/pay", "checkout/tax"}},
+		{"path", []string{".assay/flows/checkout/eu/vat.star"}, []string{"checkout/eu/vat"}},
+		{"tags or", []string{"--tag", "smoke", "--tag", "money"}, []string{"checkout/pay", "checkout/tax"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := assay(t, root, append([]string{"run"}, c.args...)...)
+			if r.code != 0 {
+				t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+			}
+			for _, id := range c.want {
+				if !strings.Contains(r.stdout, "pass    "+id+"\n") {
+					t.Errorf("stdout does not show %s passing:\n%s", id, r.stdout)
+				}
+			}
+			if got := strings.Count(r.stdout, "pass    "); got != len(c.want) {
+				t.Errorf("%d flows passed, want %d:\n%s", got, len(c.want), r.stdout)
+			}
+		})
+	}
+}
+
 func TestUsageErrorsExit64(t *testing.T) {
 	root := writeProject(t, map[string]string{
 		".assay/config.yaml":   "version: 1\n",
 		".assay/flows/ok.star": passing,
 	})
 	cases := map[string][]string{
-		"no verb":      nil,
-		"unknown verb": {"frobnicate"},
-		"unknown flag": {"run", "--no-such-flag"},
-		"unknown flow": {"run", "does/not_exist"},
+		"no verb":               nil,
+		"unknown verb":          {"frobnicate"},
+		"unknown flag":          {"run", "--no-such-flag"},
+		"unknown flow":          {"run", "does/not_exist"},
+		"glob matching nothing": {"run", "orders/*"},
+		"tag matching nothing":  {"run", "--tag", "nightly"},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math/big"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -78,15 +79,27 @@ var builtinTypes = []*surface.Type{&terminal.Type, &http.Type, &sql.Type}
 // ErrNoProject is returned by Open when no .assay/ directory is found.
 var ErrNoProject = errors.New("no " + DirName + " directory found")
 
-// ErrUnknownFlow is returned by Run when a requested flow does not exist.
-var ErrUnknownFlow = errors.New("unknown flow")
+// ErrUsage is wrapped by every error that means the caller asked for
+// something malformed or impossible, such as a selection that matches no
+// flow; the CLI exits 64 for it.
+var ErrUsage = errors.New("usage error")
+
+// ErrUnknownFlow is returned by Select and Run when a requested flow does
+// not exist. It is a usage error.
+var ErrUnknownFlow = fmt.Errorf("%w: unknown flow", ErrUsage)
+
+// ErrEmptySelection is returned by Select when a selector, or the selection
+// as a whole, matches no flow. It is a usage error.
+var ErrEmptySelection = fmt.Errorf("%w: no flow matches", ErrUsage)
 
 // ErrInvalidRunID is returned by Run when RunOptions.RunID is not a run id.
-var ErrInvalidRunID = errors.New("invalid run id")
+// It is a usage error.
+var ErrInvalidRunID = fmt.Errorf("%w: invalid run id", ErrUsage)
 
 // ErrRunExists is returned by Run when RunOptions.RunID names a run that is
-// already recorded; a replay never overwrites evidence.
-var ErrRunExists = errors.New("run already exists")
+// already recorded; a replay never overwrites evidence. It is a usage
+// error.
+var ErrRunExists = fmt.Errorf("%w: run already exists", ErrUsage)
 
 // runIDPattern is the run id format, YYYYMMDD-HHMMSS-xxxx: the UTC start
 // time and 4 random base36 chars, so that run ids sort by time and are safe
@@ -126,6 +139,116 @@ func Open(dir string) (*Project, error) {
 
 // Root returns the directory that holds the project's .assay/ directory.
 func (p *Project) Root() string { return p.root }
+
+// Select gives the ids of the flows that selectors and tags pick, sorted.
+// A selector is a flow id ("checkout/pay"), the path of a flow file or of a
+// directory under .assay/flows/ (relative to the working directory), or a
+// glob over ids where * matches within one path segment and ** any number
+// of them ("checkout/*", "**"). No selectors means every flow. Tags, if
+// given, keep only the flows tagged with any of them. Select returns a
+// usage error if a selector matches no flow, or nothing is left; a project
+// without flows selects nothing without error when given no selectors or
+// tags.
+func (p *Project) Select(selectors, tags []string) ([]string, error) {
+	all, err := p.flowIDs()
+	if err != nil {
+		return nil, err
+	}
+	ids := all
+	if len(selectors) > 0 {
+		picked := map[string]bool{}
+		for _, sel := range selectors {
+			matched, err := p.match(sel, all)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range matched {
+				picked[id] = true
+			}
+		}
+		ids = slices.Sorted(maps.Keys(picked))
+	}
+	if len(tags) > 0 {
+		flows, err := p.load(ids)
+		if err != nil {
+			return nil, err
+		}
+		ids = nil
+		for _, f := range flows {
+			if slices.ContainsFunc(f.Tags, func(t string) bool { return slices.Contains(tags, t) }) {
+				ids = append(ids, f.ID)
+			}
+		}
+		if len(ids) == 0 {
+			return nil, fmt.Errorf("%w the selection with tag %s", ErrEmptySelection, strings.Join(tags, " or "))
+		}
+	}
+	return ids, nil
+}
+
+// match gives the flows among all that one selector picks.
+func (p *Project) match(sel string, all []string) ([]string, error) {
+	if abs, err := filepath.Abs(sel); err == nil && exists(abs) {
+		if rel, err := filepath.Rel(p.flowsDir(), abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			rel = filepath.ToSlash(rel)
+			var out []string
+			for _, id := range all {
+				if rel == "." || id+".star" == rel || strings.HasPrefix(id, rel+"/") {
+					out = append(out, id)
+				}
+			}
+			if len(out) == 0 {
+				return nil, fmt.Errorf("%w %s: it holds no flow", ErrEmptySelection, sel)
+			}
+			return out, nil
+		}
+	}
+	if !strings.ContainsAny(sel, "*?[") {
+		if !slices.Contains(all, sel) {
+			return nil, fmt.Errorf("%w %q; give a flow id, the path of a flow file, or a glob such as \"checkout/*\"", ErrUnknownFlow, sel)
+		}
+		return []string{sel}, nil
+	}
+	var out []string
+	for _, id := range all {
+		ok, err := globMatch(strings.Split(sel, "/"), strings.Split(id, "/"))
+		if err != nil {
+			return nil, fmt.Errorf("%w: bad selector %q: %v", ErrUsage, sel, err)
+		}
+		if ok {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w %q", ErrEmptySelection, sel)
+	}
+	return out, nil
+}
+
+// globMatch matches the segments of a flow id against those of a glob, in
+// which ** matches any number of segments and other segments are matched
+// by path.Match.
+func globMatch(glob, id []string) (bool, error) {
+	if len(glob) == 0 {
+		return len(id) == 0, nil
+	}
+	if glob[0] == "**" {
+		for i := 0; i <= len(id); i++ {
+			if ok, err := globMatch(glob[1:], id[i:]); ok || err != nil {
+				return ok, err
+			}
+		}
+		return false, nil
+	}
+	if len(id) == 0 {
+		return false, nil
+	}
+	ok, err := path.Match(glob[0], id[0])
+	if !ok || err != nil {
+		return false, err
+	}
+	return globMatch(glob[1:], id[1:])
+}
 
 // RunOptions configures a run.
 type RunOptions struct {

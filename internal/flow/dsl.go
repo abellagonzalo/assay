@@ -22,6 +22,7 @@ var predeclared = starlark.StringDict{
 	"struct": starlark.NewBuiltin("struct", starlarkstruct.Make),
 	"fail":   starlark.NewBuiltin("fail", failBuiltin),
 	"poll":   starlark.NewBuiltin("poll", pollBuiltin),
+	"flow":   starlark.NewBuiltin(headerName, headerBuiltin),
 	"time":   timeModule(),
 }
 

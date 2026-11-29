@@ -44,6 +44,10 @@ type Flow struct {
 	// File is Path relative to the repo root, as problems cite it.
 	File        string
 	Description string
+	// Timeout is the flow timeout its header sets, or 0 when it sets none.
+	Timeout time.Duration
+	// Tags are the tags its header sets, for selection.
+	Tags []string
 	// Surfaces are the surfaces setup and verify declare, by parameter
 	// name, in order of first use.
 	Surfaces []string
@@ -77,6 +81,16 @@ func Load(id, root, path string) (*Flow, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The header is evaluated on its own copy of the syntax tree, because
+	// compiling the program resolves the tree it is given.
+	hf, err := fileOptions.Parse(path, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	h, err := readHeader(hf)
+	if err != nil {
+		return nil, err
+	}
 	desc, ok := docstring(f)
 	if !ok {
 		return nil, fmt.Errorf("%s: flow %s has no module docstring; start the file with a \"\"\"…\"\"\" string that describes what the flow checks", path, id)
@@ -101,7 +115,7 @@ func Load(id, root, path string) (*Flow, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Flow{ID: id, Path: path, File: filepath.ToSlash(file), Description: desc, Surfaces: surfaces,
+	return &Flow{ID: id, Path: path, File: filepath.ToSlash(file), Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: surfaces,
 		setupParams: setup, verifyParams: verify, steps: stepCalls(f, verifyPhase), prog: prog}, nil
 }
 

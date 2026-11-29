@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/abellagonzalo/assay"
 	"github.com/abellagonzalo/assay/evidence"
@@ -20,16 +21,20 @@ const (
 	ExitFail      = 1  // any flow fail
 	ExitError     = 2  // any flow error
 	ExitPreflight = 3  // the run could not start: config or flow problems
-	ExitUsage     = 64 // bad verb, flag or selector
+	ExitUsage     = 64 // bad verb, flag or selection
 )
 
 const usage = `usage: assay <command> [arguments]
 
 commands:
-  run [--env <env>] [--run-id <id>] [flow...]
-                  run flows (all when none are given) against an environment
-                  (default: $ASSAY_ENV, then defaults.environment) and record
-                  their evidence; --run-id replays an earlier run's identity
+  run [--env <env>] [--run-id <id>] [--tag <tag>]... [selector...]
+                  run flows against an environment (default: $ASSAY_ENV, then
+                  defaults.environment) and record their evidence; --run-id
+                  replays an earlier run's identity
+
+selectors pick flows by id (checkout/pay), by path (.assay/flows/checkout/),
+or by glob over ids (checkout/*, **); none picks every flow. --tag, repeatable,
+keeps the flows with any of the given tags.
 `
 
 // Main runs the assay command line with os.Args and exits the process.
@@ -58,8 +63,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	env := fs.String("env", "", "the environment to run against (default: $ASSAY_ENV, then defaults.environment)")
 	runID := fs.String("run-id", "", "replay with this run's identity: the same uids and random choices (refused if the run exists)")
+	var tags tagList
+	fs.Var(&tags, "tag", "run only flows with this tag; repeat to run flows with any of several")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [flow...]\n")
+		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [selector...]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -79,13 +86,21 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitPreflight
 	}
+	flows, err := p.Select(fs.Args(), tags)
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		if errors.Is(err, assay.ErrUsage) {
+			return ExitUsage
+		}
+		return ExitPreflight
+	}
 	res, err := p.Run(context.Background(), assay.RunOptions{
 		Env:     *env,
-		Flows:   fs.Args(),
+		Flows:   flows,
 		RunID:   *runID,
 		OnEvent: func(e evidence.Event) { live(stderr, e) },
 	})
-	if errors.Is(err, assay.ErrUnknownFlow) || errors.Is(err, assay.ErrInvalidRunID) || errors.Is(err, assay.ErrRunExists) {
+	if errors.Is(err, assay.ErrUsage) {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitUsage
 	}
@@ -99,6 +114,12 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	summarize(stdout, p.Root(), res)
 	return exitCode(res)
 }
+
+// tagList is a repeatable string flag.
+type tagList []string
+
+func (t *tagList) String() string     { return strings.Join(*t, ",") }
+func (t *tagList) Set(v string) error { *t = append(*t, v); return nil }
 
 // live prints a line on the console as each flow finishes.
 func live(w io.Writer, e evidence.Event) {
