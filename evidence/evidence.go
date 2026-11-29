@@ -78,9 +78,12 @@ const (
 // Outcome is how a run ended.
 type Outcome string
 
-// The run outcomes.
+// The run outcomes: every selected flow got a verdict of its own, or the
+// run was cut short, by its timeout or an interrupt, and the flows it did
+// not reach were skipped.
 const (
 	OutcomeCompleted Outcome = "completed"
+	OutcomeAborted   Outcome = "aborted"
 )
 
 // Event is one entry in a run's evidence. Seq numbers events from 1 in the
@@ -107,9 +110,11 @@ type RunStartedData struct {
 	Flows  []string `json:"flows"`
 }
 
-// RunFinishedData is the payload of a run_finished event.
+// RunFinishedData is the payload of a run_finished event. Reason says why
+// an aborted run was cut short: which timeout fired, or "interrupted".
 type RunFinishedData struct {
 	Outcome Outcome `json:"outcome"`
+	Reason  string  `json:"reason,omitempty"`
 }
 
 // FlowStartedData is the payload of a flow_started event. Seed is the
@@ -150,12 +155,14 @@ type DeferRegisteredData struct {
 // CleanupOutcome is how a cleanup went.
 type CleanupOutcome string
 
-// The cleanup outcomes: the cleanup returned, it failed, or it was never
-// called.
+// The cleanup outcomes: the cleanup returned, it failed, it was cut short
+// when the cleanup grace budget ran out, or it was never called because
+// the budget had run out.
 const (
-	CleanupOK     CleanupOutcome = "ok"
-	CleanupFailed CleanupOutcome = "cleanup_failed"
-	CleanupNotRun CleanupOutcome = "not_run"
+	CleanupOK          CleanupOutcome = "ok"
+	CleanupFailed      CleanupOutcome = "cleanup_failed"
+	CleanupNotFinished CleanupOutcome = "not_finished"
+	CleanupNotRun      CleanupOutcome = "not_run"
 )
 
 // CleanupFinishedData is the payload of a cleanup_finished event. Defer is

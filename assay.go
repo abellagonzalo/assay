@@ -39,6 +39,7 @@ type Outcome = evidence.Outcome
 // The run outcomes.
 const (
 	OutcomeCompleted = evidence.OutcomeCompleted
+	OutcomeAborted   = evidence.OutcomeAborted
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -263,9 +264,21 @@ type RunOptions struct {
 	// Run refuses an id whose run directory already exists. Empty means a
 	// new identity.
 	RunID string
+	// Timeout, if set, bounds the whole run. When it fires, the flow
+	// running ends with error, its cleanups still run, the flows after it
+	// are skipped, and the run ends aborted. Cancelling the context given
+	// to Run does the same, with reason "interrupted".
+	Timeout time.Duration
+	// FlowTimeout bounds each flow whose header sets no timeout. Zero or
+	// less means DefaultFlowTimeout. A flow's header timeout overrides it.
+	FlowTimeout time.Duration
 	// OnEvent, if set, observes each event right after it is recorded.
 	OnEvent func(evidence.Event)
 }
+
+// DefaultFlowTimeout bounds a flow when neither its header nor
+// RunOptions.FlowTimeout does.
+const DefaultFlowTimeout = 10 * time.Minute
 
 // RunResult is what a run produced.
 type RunResult struct {
@@ -273,7 +286,9 @@ type RunResult struct {
 	// Env is the environment the run ran against.
 	Env     string
 	Outcome Outcome
-	Flows   []FlowVerdict
+	// Reason says why an aborted run was cut short.
+	Reason string
+	Flows  []FlowVerdict
 	// Findings are what the run surfaced for a human to act on, such as
 	// cleanups that failed. They never change a verdict or the exit code.
 	Findings []Finding
@@ -333,6 +348,11 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	}
 
 	runStart := time.Now()
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, opts.Timeout, &flow.Timeout{Scope: flow.ScopeRun, Limit: opts.Timeout})
+		defer cancel()
+	}
 	ids := make([]string, len(flows))
 	for i, f := range flows {
 		ids[i] = f.ID
@@ -343,16 +363,32 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	defer opened.close()
 
 	res := &RunResult{RunID: runID, Env: env, Outcome: OutcomeCompleted, RunDir: runDir}
+	// A run cut short while its surfaces were opening runs no flow: their
+	// failure to open says nothing about the environment.
+	if ctx.Err() != nil {
+		res.Outcome, res.Reason = OutcomeAborted, flow.StopReason(ctx)
+	}
 	for _, f := range flows {
 		rec.Flow = f.ID
 		flowStart := time.Now()
 		seed := flow.Seed(runID, f.ID)
 		rec.Emit(evidence.FlowStarted, &evidence.FlowStartedData{Description: f.Description, Seed: hex.EncodeToString(seed[:])})
 		v := FlowVerdict{ID: f.ID}
-		if surfaces, blocked := opened.forFlow(f, env); blocked != nil {
+		if res.Outcome == OutcomeAborted {
+			v.Verdict, v.Reason = VerdictSkipped, "run aborted: "+res.Reason
+		} else if surfaces, blocked := opened.forFlow(f, env); blocked != nil {
 			v = *blocked
 		} else {
-			r := f.Run(ctx, rec, runID, surfaces)
+			limit := f.Timeout
+			if limit == 0 {
+				limit = opts.FlowTimeout
+			}
+			if limit <= 0 {
+				limit = DefaultFlowTimeout
+			}
+			flowCtx, cancel := context.WithTimeoutCause(ctx, limit, &flow.Timeout{Scope: flow.ScopeFlow, Limit: limit})
+			r := f.Run(flowCtx, rec, runID, surfaces)
+			cancel()
 			v.Verdict, v.Reason, v.Kind = r.Verdict, r.Reason, r.Kind
 			for _, fd := range r.Findings {
 				res.Findings = append(res.Findings, Finding{Flow: f.ID, Message: fd.Message, Defer: fd.Defer, Cleanup: fd.Cleanup, Leftovers: fd.Leftovers})
@@ -362,9 +398,14 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		rec.Flow = ""
 		rec.Sync()
 		res.Flows = append(res.Flows, v)
+		// A run whose context ended while a flow ran was cut short: the
+		// flows after it do not run.
+		if res.Outcome != OutcomeAborted && ctx.Err() != nil {
+			res.Outcome, res.Reason = OutcomeAborted, flow.StopReason(ctx)
+		}
 	}
 
-	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome})
+	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome, Reason: res.Reason})
 	rec.Sync()
 	if err := rec.Close(); err != nil {
 		return res, fmt.Errorf("writing evidence: %w", err)

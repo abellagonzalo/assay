@@ -286,8 +286,8 @@ def verify(ctx):
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("poll kept waiting after the run was cancelled")
 	}
-	if v := flowVerdict(t, res); v.Verdict != assay.VerdictError || !strings.Contains(v.Reason, "poll interrupted") {
-		t.Errorf("verdict = %q (%s), want error saying the poll was interrupted", v.Verdict, v.Reason)
+	if v := flowVerdict(t, res); v.Verdict != assay.VerdictError || v.Reason != "interrupted" {
+		t.Errorf("verdict = %q (%s), want error with reason interrupted", v.Verdict, v.Reason)
 	}
 }
 

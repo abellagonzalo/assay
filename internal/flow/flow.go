@@ -223,25 +223,45 @@ func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, sur
 	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID)}
 	var res Result
 	res.Verdict, res.Reason, res.Kind = fl.runPhases(st, surfaces)
+
+	// Cleanups run whatever ended the phases, even a timeout or an
+	// interrupt, so they get a context of their own, bounded by the grace
+	// budget.
+	grace, cancel := context.WithTimeoutCause(context.WithoutCancel(ctx), CleanupGrace, &Timeout{Scope: ScopeCleanup, Limit: CleanupGrace})
+	defer cancel()
+	st.ctx = grace
 	res.Findings = fl.runCleanups(st)
 	return res
 }
 
-// thread gives a Starlark thread for running the flow's code with st.
-func (fl *Flow) thread(st *state) *starlark.Thread {
-	thread := &starlark.Thread{Name: fl.ID}
+// thread gives a Starlark thread for running the flow's code with st. The
+// thread is cancelled when st.ctx ends, so that even code that makes no
+// call stops; the caller calls release once done with it.
+func (fl *Flow) thread(st *state) (thread *starlark.Thread, release func()) {
+	thread = &starlark.Thread{Name: fl.ID}
 	thread.SetMaxExecutionSteps(maxExecutionSteps)
 	thread.SetLocal(stateKey, st)
-	return thread
+	ctx := st.ctx
+	stop := context.AfterFunc(ctx, func() { thread.Cancel(StopReason(ctx)) })
+	return thread, func() { stop() }
 }
 
 // runPhases runs setup, if the flow has one, and verify, and gives the
 // verdict.
 func (fl *Flow) runPhases(st *state, surfaces map[string]*Surface) (evidence.Verdict, string, evidence.ErrorKind) {
-	thread := fl.thread(st)
+	thread, release := fl.thread(st)
+	defer release()
+	// Once the flow's context has ended, whatever error that caused is
+	// reported as why it ended: a timeout of some scope, or an interrupt.
+	judge := func(classify func(error) (evidence.Verdict, string, evidence.ErrorKind), err error) (evidence.Verdict, string, evidence.ErrorKind) {
+		if st.ctx.Err() != nil {
+			return evidence.VerdictError, StopReason(st.ctx), evidence.KindEnvironment
+		}
+		return classify(err)
+	}
 	globals, err := fl.prog.Init(thread, predeclared)
 	if err != nil {
-		return classify(err)
+		return judge(classify, err)
 	}
 	verify, ok := globals[verifyPhase].(*starlark.Function)
 	if !ok {
@@ -252,11 +272,11 @@ func (fl *Flow) runPhases(st *state, surfaces map[string]*Surface) (evidence.Ver
 	if setup, ok := globals[setupPhase].(*starlark.Function); ok {
 		data, err = fl.runPhase(thread, st, setupPhase, setup, fl.setupParams, surfaces, nil)
 		if err != nil {
-			return classifySetup(err)
+			return judge(classifySetup, err)
 		}
 	}
 	if _, err := fl.runPhase(thread, st, verifyPhase, verify, fl.verifyParams, surfaces, data); err != nil {
-		return classify(err)
+		return judge(classify, err)
 	}
 	return evidence.VerdictPass, "", ""
 }

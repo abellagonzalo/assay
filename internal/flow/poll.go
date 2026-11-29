@@ -97,7 +97,11 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 		a, err := p.attempt(thread)
 		if err != nil {
 			st.rec.Attempt = outer
-			_, finished.Error, _ = classify(err)
+			if st.ctx.Err() != nil {
+				finished.Error = StopReason(st.ctx)
+			} else {
+				_, finished.Error, _ = classify(err)
+			}
 			finish(evidence.PollError)
 			return nil, err
 		}
@@ -121,21 +125,22 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 		}
 		select {
 		case <-st.ctx.Done():
-			finished.Error = "interrupted: " + st.ctx.Err().Error()
+			finished.Error = StopReason(st.ctx)
 			finish(evidence.PollError)
-			return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: poll interrupted after %d attempts: %v", where, n, st.ctx.Err())}
+			return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: poll stopped after %d attempts: %s", where, n, finished.Error)}
 		case <-time.After(p.interval):
 		}
 	}
 }
 
 // attempt calls fn and judges its value with until. A protocol or
-// transport failure in fn is a non-match; any other error ends the poll.
+// transport failure in fn is a non-match; any other error, or the flow's
+// context ending during the attempt, ends the poll.
 func (p *poll) attempt(thread *starlark.Thread) (attempt, error) {
 	v, err := starlark.Call(thread, p.fn, nil, nil)
 	if err != nil {
 		var call *callError
-		if errors.As(err, &call) && call.surfaceFailed {
+		if errors.As(err, &call) && call.surfaceFailed && stateOf(thread).ctx.Err() == nil {
 			return attempt{value: starlark.None, failure: call.msg}, nil
 		}
 		return attempt{}, err

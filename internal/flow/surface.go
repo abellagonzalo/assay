@@ -140,9 +140,10 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 			result = nil
 		}
 	}
-	// Only the call's own deadline is a call-scope timeout; the run's
-	// context ending is not.
-	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && st.ctx.Err() == nil
+	// Only the call's own timeout firing is a call-scope timeout; the flow's
+	// context ending is not, and is recorded as why it ended.
+	stopped := st.ctx.Err() != nil
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && !stopped
 
 	finished := &evidence.CallFinishedData{Call: seq, Detail: c.Detail()}
 	var serr *surface.Error
@@ -150,7 +151,9 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	case err == nil:
 		finished.Result = toEvidence(result)
 	case timedOut:
-		finished.Error = fmt.Sprintf("call timeout: did not finish within %s", timeout)
+		finished.Error = (&Timeout{Scope: ScopeCall, Limit: timeout}).Error()
+	case stopped:
+		finished.Error = StopReason(st.ctx)
 	case errors.As(err, &serr) && serr.Class == surface.ClassProtocol:
 		finished.Result = toEvidence(serr.Result)
 		finished.Error = serr.Error()
@@ -165,7 +168,9 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	case err == nil:
 		return toStarlark(result), nil
 	case timedOut:
-		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: timeout (scope: call): did not finish within %s", where, name, timeout), surfaceFailed: true}
+		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, &Timeout{Scope: ScopeCall, Limit: timeout}), surfaceFailed: true}
+	case stopped:
+		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, StopReason(st.ctx))}
 	}
 	return classifyCall(where, name, err, check)
 }

@@ -100,6 +100,10 @@ _Avoid_: Assertion, check
 Work a flow registers to undo what it created, run in reverse order once the flow ends whatever its verdict; a cleanup that fails never changes the verdict.
 _Avoid_: Teardown, finally, after-hook
 
+**Grace budget**:
+The time a flow's cleanups get, together, once its phases have ended, even after a timeout or an interrupt; a cleanup it cuts short did not finish, and later ones do not run.
+_Avoid_: Teardown window, cleanup deadline
+
 **Finding**:
 Something a run surfaces for a human to act on that is not a verdict, such as a cleanup that failed and may have left data behind.
 _Avoid_: Warning, issue, note
@@ -123,3 +127,11 @@ _Avoid_: Summary, result file
 **Verdict**:
 The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (it never ran).
 _Avoid_: Result, status, outcome
+
+**Timeout scope**:
+Which bound ran out when a timeout fires: a call, a flow or the whole run (or a flow's grace budget); every timeout is reported with its scope.
+_Avoid_: Deadline, time limit
+
+**Abort**:
+A run cut short by its run timeout or an interrupt: the running flow ends with `error`, its cleanups still run, and the flows after it are `skipped`.
+_Avoid_: Cancel, kill, crash

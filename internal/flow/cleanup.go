@@ -59,8 +59,9 @@ func (c *ctxValue) deferBuiltin(thread *starlark.Thread, b *starlark.Builtin, ar
 }
 
 // runCleanups runs the flow's cleanups, last registered first, records how
-// each went and gives a finding for each that did not succeed. Each runs
-// on a fresh thread, so that a flow that used up its execution budget can
+// each went and gives a finding for each that did not succeed. They share
+// st.ctx, the grace budget: one it cuts short did not finish, and those
+// after it do not run. Each runs on a fresh thread, so that a flow that used up its execution budget can
 // still be cleaned up; a failing cleanup does not stop the others.
 // Cleanups run after the phases, so their events carry no phase.
 func (fl *Flow) runCleanups(st *state) []evidence.FindingData {
@@ -72,9 +73,19 @@ func (fl *Flow) runCleanups(st *state) []evidence.FindingData {
 		st.cleanupSite = d.site
 		start := time.Now()
 		res := &evidence.CleanupFinishedData{Defer: d.seq, Outcome: evidence.CleanupOK}
-		if _, err := starlark.Call(fl.thread(st), d.fn, d.args, d.kwargs); err != nil {
-			_, reason, _ := classify(err)
-			res.Outcome, res.Error = evidence.CleanupFailed, reason
+		if st.ctx.Err() != nil {
+			res.Outcome, res.Error = evidence.CleanupNotRun, StopReason(st.ctx)
+		} else {
+			thread, release := fl.thread(st)
+			if _, err := starlark.Call(thread, d.fn, d.args, d.kwargs); err != nil {
+				if st.ctx.Err() != nil {
+					res.Outcome, res.Error = evidence.CleanupNotFinished, StopReason(st.ctx)
+				} else {
+					_, reason, _ := classify(err)
+					res.Outcome, res.Error = evidence.CleanupFailed, reason
+				}
+			}
+			release()
 		}
 		seq := st.rec.Finish(evidence.CleanupFinished, start, res)
 		if res.Outcome != evidence.CleanupOK {
@@ -88,7 +99,7 @@ func (fl *Flow) runCleanups(st *state) []evidence.FindingData {
 // failed as its cleanup_finished event, seq, records in res.
 func (st *state) recordFinding(d deferred, seq int64, res *evidence.CleanupFinishedData) evidence.FindingData {
 	f := evidence.FindingData{
-		Message:   fmt.Sprintf("cleanup `%s` failed: %s", d.call(), res.Error),
+		Message:   fmt.Sprintf("cleanup `%s` %s: %s", d.call(), outcomeVerbs[res.Outcome], res.Error),
 		Defer:     d.seq,
 		Cleanup:   seq,
 		Outcome:   res.Outcome,
@@ -96,6 +107,13 @@ func (st *state) recordFinding(d deferred, seq int64, res *evidence.CleanupFinis
 	}
 	st.rec.Emit(evidence.Finding, &f)
 	return f
+}
+
+// outcomeVerbs say, in a finding, how a cleanup that did not succeed went.
+var outcomeVerbs = map[evidence.CleanupOutcome]string{
+	evidence.CleanupFailed:      "failed",
+	evidence.CleanupNotFinished: "did not finish",
+	evidence.CleanupNotRun:      "did not run",
 }
 
 // call renders the cleanup as the call it makes, e.g.

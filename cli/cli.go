@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/abellagonzalo/assay"
 	"github.com/abellagonzalo/assay/evidence"
@@ -21,13 +23,15 @@ const (
 	ExitFail      = 1  // any flow fail
 	ExitError     = 2  // any flow error
 	ExitPreflight = 3  // the run could not start: config or flow problems
+	ExitAborted   = 4  // the run was cut short: --timeout, SIGINT or SIGTERM
 	ExitUsage     = 64 // bad verb, flag or selection
 )
 
 const usage = `usage: assay <command> [arguments]
 
 commands:
-  run [--env <env>] [--run-id <id>] [--tag <tag>]... [selector...]
+  run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
+      [--flow-timeout <d>] [selector...]
                   run flows against an environment (default: $ASSAY_ENV, then
                   defaults.environment) and record their evidence; --run-id
                   replays an earlier run's identity
@@ -35,6 +39,11 @@ commands:
 selectors pick flows by id (checkout/pay), by path (.assay/flows/checkout/),
 or by glob over ids (checkout/*, **); none picks every flow. --tag, repeatable,
 keeps the flows with any of the given tags.
+
+--flow-timeout bounds each flow (default 10m); a flow's own flow(timeout=)
+header overrides it. --timeout bounds the whole run, which then ends aborted.
+The first SIGINT, or a SIGTERM, ends the current flow as interrupted, runs its
+cleanups and skips the rest; a second SIGINT kills assay at once.
 `
 
 // Main runs the assay command line with os.Args and exits the process.
@@ -65,14 +74,20 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	runID := fs.String("run-id", "", "replay with this run's identity: the same uids and random choices (refused if the run exists)")
 	var tags tagList
 	fs.Var(&tags, "tag", "run only flows with this tag; repeat to run flows with any of several")
+	timeout := fs.Duration("timeout", 0, "bound the whole run; when it fires the run ends aborted (default: none)")
+	flowTimeout := fs.Duration("flow-timeout", 0, "bound each flow whose header sets no timeout (default: 10m)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [selector...]\n")
+		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [selector...]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
 		}
+		return ExitUsage
+	}
+	if *timeout < 0 || *flowTimeout < 0 {
+		fmt.Fprintln(stderr, "assay run: --timeout and --flow-timeout take durations such as 90s or 10m; 0 means the default")
 		return ExitUsage
 	}
 
@@ -94,11 +109,15 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return ExitPreflight
 	}
-	res, err := p.Run(context.Background(), assay.RunOptions{
-		Env:     *env,
-		Flows:   flows,
-		RunID:   *runID,
-		OnEvent: func(e evidence.Event) { live(stderr, e) },
+	ctx, stop := interruptible()
+	defer stop()
+	res, err := p.Run(ctx, assay.RunOptions{
+		Env:         *env,
+		Flows:       flows,
+		RunID:       *runID,
+		Timeout:     *timeout,
+		FlowTimeout: *flowTimeout,
+		OnEvent:     func(e evidence.Event) { live(stderr, e) },
 	})
 	if errors.Is(err, assay.ErrUsage) {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
@@ -113,6 +132,27 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	summarize(stdout, p.Root(), res)
 	return exitCode(res)
+}
+
+// interruptible gives a context that the first SIGINT, or a SIGTERM,
+// cancels, which interrupts the run. Once it is cancelled, SIGINT gets its
+// default handling back, so that a second one kills the process at once.
+func interruptible() (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-sigs:
+			signal.Reset(os.Interrupt)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		signal.Stop(sigs)
+		cancel()
+	}
 }
 
 // tagList is a repeatable string flag.
@@ -152,12 +192,19 @@ func summarize(w io.Writer, root string, res *assay.RunResult) {
 	if env == "" {
 		env = "no environment"
 	}
+	if res.Reason != "" {
+		fmt.Fprintf(w, "run aborted: %s\n", res.Reason)
+	}
 	fmt.Fprintf(w, "run %s %s against %s: %d pass, %d fail, %d error, %d skipped (%s)\n", res.RunID, res.Outcome, env,
 		counts[assay.VerdictPass], counts[assay.VerdictFail], counts[assay.VerdictError], counts[assay.VerdictSkipped], dir)
 }
 
-// exitCode gives the most severe code the run's verdicts call for.
+// exitCode gives the most severe code the run calls for: an aborted run
+// outranks any verdict.
 func exitCode(res *assay.RunResult) int {
+	if res.Outcome == assay.OutcomeAborted {
+		return ExitAborted
+	}
 	code := ExitOK
 	for _, f := range res.Flows {
 		switch {
