@@ -422,3 +422,23 @@ def verify(ctx):
 `)
 	wantProblem(t, problems, "uid_prefix", flowFile, 4, 18)
 }
+
+func TestDuplicatePhaseParameterIsOneProblem(t *testing.T) {
+	cases := map[string]string{
+		"ctx twice":     "\"\"\"Dup.\"\"\"\n\ndef verify(ctx, ctx):\n    pass\n",
+		"surface twice": "\"\"\"Dup.\"\"\"\n\ndef verify(ctx, sh, sh):\n    pass\n",
+	}
+	cols := map[string]int{"ctx twice": 17, "surface twice": 21}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			problems := check(t, project(t, map[string]string{
+				"config.yaml":  "version: 1\nsurfaces:\n  sh: { type: terminal }\n",
+				"flows/f.star": src,
+			}))
+			if len(problems) != 1 {
+				t.Fatalf("problems = %v, want one", problems)
+			}
+			wantProblem(t, problems, "bad_phase_params", flowFile, 3, cols[name])
+		})
+	}
+}

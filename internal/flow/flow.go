@@ -198,6 +198,7 @@ func (c *checker) phaseParams(f *syntax.File, phase string) []param {
 			return nil
 		}
 		var params []param
+		seen := map[string]bool{}
 		for i, p := range def.Params {
 			id, ok := p.(*syntax.Ident)
 			if !ok {
@@ -206,6 +207,11 @@ func (c *checker) phaseParams(f *syntax.File, phase string) []param {
 					fmt.Sprintf("%s parameters must be plain names (ctx, then the surfaces it uses), without defaults, * or **", phase), usage)
 				continue
 			}
+			if seen[id.Name] {
+				c.add(problem.BadPhaseParams, id.NamePos, fmt.Sprintf("%s takes %s twice", phase, id.Name), usage)
+				continue
+			}
+			seen[id.Name] = true
 			if i == 0 {
 				continue
 			}
