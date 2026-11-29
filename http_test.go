@@ -477,6 +477,148 @@ func TestRedirectsAreFollowedUnlessTheBindingSaysNot(t *testing.T) {
 	}
 }
 
+// redirectServer answers every request with a 302 to location(r), and
+// counts the requests it got.
+func redirectServer(t *testing.T, location func(*http.Request) string) (*httptest.Server, *int) {
+	t.Helper()
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, location(r), http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+// redirectFlows are a flow that follows /start under check, and one that
+// judges the unfollowed 302 under check=False.
+func redirectFlows(location string) map[string]string {
+	return map[string]string{
+		"flows/checked.star": `"""Follows a redirect."""
+
+def verify(ctx, api):
+    ctx.step("Call")
+    api.get("/start")
+`,
+		"flows/unchecked.star": `"""Gets the refused redirect back."""
+
+def verify(ctx, api):
+    ctx.step("Call")
+    res = api.get("/start", check = False)
+    expect(res.status, "status").to_equal(302)
+    expect(res.headers["location"], "location").to_equal("` + location + `")
+`,
+	}
+}
+
+func TestCrossOriginRedirectsAreRefused(t *testing.T) {
+	other, otherGot := echoServer(t)
+	cases := []struct {
+		name   string
+		target func(r *http.Request) string
+	}{
+		{"other host", func(*http.Request) string { return strings.Replace(other.URL, "127.0.0.1", "localhost", 1) + "/landed" }},
+		{"same hostname, other port", func(*http.Request) string { return other.URL + "/landed" }},
+		{"same host and port, other scheme", func(r *http.Request) string { return "https://" + r.Host + "/landed" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			*otherGot = nil
+			srv, hits := redirectServer(t, tc.target)
+			wantLocation := tc.target(&http.Request{Host: strings.TrimPrefix(srv.URL, "http://")})
+			files := redirectFlows(wantLocation)
+			files["config.yaml"] = httpConfig(srv.URL, `, headers: { X-Api-Key: secret-key, Authorization: "Bearer tok" }`)
+			root := project(t, files)
+
+			res := runWith(t, root, assay.RunOptions{})
+
+			checked, unchecked := res.Flows[0], res.Flows[1]
+			if checked.Verdict != assay.VerdictFail || !strings.Contains(checked.Reason, wantLocation) || !strings.Contains(checked.Reason, "cross-origin") {
+				t.Errorf("checked: verdict %q (%s), want fail citing the cross-origin Location %s", checked.Verdict, checked.Reason, wantLocation)
+			}
+			if *hits != 2 {
+				t.Errorf("the redirecting server got %d requests, want 2 (1 per flow)", *hits)
+			}
+			_, finished := calls(t, res.RunDir)
+			if len(finished) != 2 {
+				t.Fatalf("got %d finished calls, want 1 per flow", len(finished))
+			}
+			for i, f := range finished {
+				result, _ := f.Result.(map[string]any)
+				if f.Detail["redirect_refused"] != wantLocation || result["status"] != float64(302) {
+					t.Errorf("call %d recorded redirect_refused %v and result %v, want %s and the 302", i, f.Detail["redirect_refused"], f.Result, wantLocation)
+				}
+			}
+			if unchecked.Verdict != assay.VerdictPass {
+				t.Errorf("unchecked: verdict %q (%s), want pass", unchecked.Verdict, unchecked.Reason)
+			}
+			if len(*otherGot) != 0 {
+				t.Errorf("the other origin got %d requests, want none: %+v", len(*otherGot), *otherGot)
+			}
+		})
+	}
+}
+
+func TestSameOriginRedirectsAreFollowedWithTheBindingsHeaders(t *testing.T) {
+	for _, tc := range []struct{ name, location string }{
+		{"relative", "/landed"},
+		{"absolute", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var landed http.Header
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/start" {
+					loc := tc.location
+					if loc == "" {
+						loc = srv.URL + "/landed"
+					}
+					http.Redirect(w, r, loc, http.StatusFound)
+					return
+				}
+				landed = r.Header.Clone()
+			}))
+			t.Cleanup(srv.Close)
+			root := project(t, map[string]string{
+				"config.yaml":     httpConfig(srv.URL, `, headers: { X-Api-Key: secret-key }`),
+				"flows/call.star": "\"\"\"Follows a redirect.\"\"\"\n\ndef verify(ctx, api):\n    ctx.step(\"Call\")\n    expect(api.get(\"/start\").status, \"status\").to_equal(200)\n",
+			})
+
+			if v := flowVerdict(t, runWith(t, root, assay.RunOptions{})); v.Verdict != assay.VerdictPass {
+				t.Fatalf("verdict %q (%s), want pass", v.Verdict, v.Reason)
+			}
+			if landed.Get("X-Api-Key") != "secret-key" {
+				t.Errorf("the redirect target got X-Api-Key %q, want the binding's", landed.Get("X-Api-Key"))
+			}
+		})
+	}
+}
+
+func TestARedirectChainIsRefusedAtTheHopThatLeavesTheOrigin(t *testing.T) {
+	other, otherGot := echoServer(t)
+	srv, hits := redirectServer(t, func(r *http.Request) string {
+		if r.URL.Path == "/start" {
+			return "/second"
+		}
+		return other.URL + "/landed"
+	})
+	files := redirectFlows(other.URL + "/landed")
+	files["config.yaml"] = httpConfig(srv.URL, "")
+	root := project(t, files)
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	if v := res.Flows[0]; v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, other.URL+"/landed") {
+		t.Errorf("checked: verdict %q (%s), want fail citing %s/landed", v.Verdict, v.Reason, other.URL)
+	}
+	if v := res.Flows[1]; v.Verdict != assay.VerdictPass {
+		t.Errorf("unchecked: verdict %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	if *hits != 4 || len(*otherGot) != 0 {
+		t.Errorf("origin got %d requests and the other %d, want 2 per flow and none", *hits, len(*otherGot))
+	}
+}
+
 func TestHeaderNamesOverrideWhateverTheirCase(t *testing.T) {
 	srv, got := echoServer(t)
 	root := project(t, map[string]string{

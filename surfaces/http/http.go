@@ -32,8 +32,8 @@ import (
 // BodyCap is the largest request or response body a call accepts.
 const BodyCap = 10 << 20
 
-// MaxRedirects is how many redirects a call follows, when the binding
-// follows them.
+// MaxRedirects is how many same-origin redirects a call follows, when the
+// binding follows them.
 const MaxRedirects = 10
 
 // citeCap is how much of a body an error message cites.
@@ -43,7 +43,7 @@ const citeCap = 2000
 type Config struct {
 	BaseURL         string            `assay:"base_url,required" desc:"the URL every request path is relative to"`
 	Headers         map[string]string `assay:"headers" desc:"headers sent with every request"`
-	FollowRedirects bool              `assay:"follow_redirects" default:"true" desc:"whether to follow up to 10 redirects (default: true)"`
+	FollowRedirects bool              `assay:"follow_redirects" default:"true" desc:"whether to follow up to 10 redirects to the same origin (scheme, host and port); a redirect to another origin is never followed (default: true)"`
 	TLS             TLS               `assay:"tls" desc:"how the server's certificate is verified"`
 }
 
@@ -133,6 +133,29 @@ type instance struct {
 	client   *nethttp.Client
 }
 
+// refusedKey keys the context value through which CheckRedirect reports the
+// cross-origin Location it refused to follow.
+type refusedKey struct{}
+
+// origin gives a URL's scheme, hostname and port, lowercased and with the
+// scheme's default port filled in.
+func origin(u *url.URL) string {
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(hostPort(u))
+}
+
+// hostPort gives a URL's host and port, with the scheme's default port
+// filled in.
+func hostPort(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
 func open(_ context.Context, b surface.Binding) (surface.Instance, error) {
 	cfg := b.Config.(Config)
 	base, err := url.Parse(cfg.BaseURL)
@@ -159,8 +182,17 @@ func open(_ context.Context, b surface.Binding) (surface.Instance, error) {
 	transport.TLSClientConfig = tlsCfg
 	client := &nethttp.Client{
 		Transport: transport,
-		CheckRedirect: func(_ *nethttp.Request, via []*nethttp.Request) error {
+		CheckRedirect: func(next *nethttp.Request, via []*nethttp.Request) error {
 			if !cfg.FollowRedirects {
+				return nethttp.ErrUseLastResponse
+			}
+			if origin(next.URL) != origin(via[len(via)-1].URL) {
+				// The binding's headers must never reach an origin the
+				// environment didn't bind: stop at the 3xx, and leave it to
+				// the caller to fail the call.
+				if refused, ok := next.Context().Value(refusedKey{}).(*string); ok {
+					*refused = next.URL.String()
+				}
 				return nethttp.ErrUseLastResponse
 			}
 			if len(via) > MaxRedirects {
@@ -175,15 +207,7 @@ func open(_ context.Context, b surface.Binding) (surface.Instance, error) {
 // Ping only opens a TCP connection to the base URL's host: reachability
 // never calls an application endpoint.
 func (i *instance) Ping(ctx context.Context) error {
-	host := i.base.Host
-	if i.base.Port() == "" {
-		port := "80"
-		if i.base.Scheme == "https" {
-			port = "443"
-		}
-		host = net.JoinHostPort(i.base.Hostname(), port)
-	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", host)
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", hostPort(i.base))
 	if err != nil {
 		return err
 	}
@@ -246,7 +270,9 @@ func do(c *surface.Call, method string) (any, error) {
 		headers["Content-Type"] = contentType
 	}
 
-	req, err := nethttp.NewRequestWithContext(c.Context(), method, reqURL, bytes.NewReader(body))
+	var refused string
+	ctx := context.WithValue(c.Context(), refusedKey{}, &refused)
+	req, err := nethttp.NewRequestWithContext(ctx, method, reqURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, surface.AuthorError("http.request", fmt.Sprintf("%s: %v", primitive, err), "")
 	}
@@ -290,6 +316,12 @@ func do(c *surface.Call, method string) (any, error) {
 		"text":    string(data),
 		"body":    data,
 	})
+	if refused != "" {
+		c.Record("redirect_refused", refused)
+		return nil, surface.Protocol(res, fmt.Sprintf(
+			"%s %s answered %s: a cross-origin redirect to %s is not followed, so the binding's headers stay with its origin; bind that origin to its own surface in the environment",
+			method, c.Arg("path"), resp.Status, refused))
+	}
 	if resp.StatusCode >= 400 {
 		return nil, surface.Protocol(res, fmt.Sprintf("%s %s answered %s: %s", method, c.Arg("path"), resp.Status, cite(string(data))))
 	}
