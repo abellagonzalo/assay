@@ -270,7 +270,7 @@ func (s *schemaScopes) scope(def *syntax.DefStmt) map[string]tracked {
 	} else {
 		params = s.localParams(def)
 	}
-	scope := bodyScope(def.Body, params)
+	scope := bodyScope(def, params)
 	s.scopes[def] = scope
 	return scope
 }
@@ -334,25 +334,32 @@ func localArg(call *syntax.CallExpr, i int, name string) syntax.Expr {
 	return arg
 }
 
-// bodyScope gives what the check knows the names of a function body hold:
-// those of params the body does not rebind, and those it binds once from
-// an expression of known type.
-func bodyScope(body []syntax.Stmt, params map[string]tracked) map[string]tracked {
-	bound := bindings(body)
+// bodyScope gives what the check knows the names of def's body hold: those
+// of params the body does not rebind, and those it binds once from an
+// expression of known type. A parameter the body rebinds is not known: it
+// holds what it was passed until the rebinding, and something else after.
+func bodyScope(def *syntax.DefStmt, params map[string]tracked) map[string]tracked {
+	bound := bindings(def.Body)
+	isParam := map[string]bool{}
+	for _, p := range def.Params {
+		if id := paramIdent(p); id != nil {
+			isParam[id.Name] = true
+		}
+	}
 	scope := map[string]tracked{}
 	for name, t := range params {
 		if bound[name] == 0 {
 			scope[name] = t
 		}
 	}
-	for _, stmt := range body {
+	for _, stmt := range def.Body {
 		syntax.Walk(stmt, func(n syntax.Node) bool {
 			as, ok := n.(*syntax.AssignStmt)
 			if !ok || as.Op != syntax.EQ {
 				return true
 			}
 			lhs, ok := as.LHS.(*syntax.Ident)
-			if !ok || bound[lhs.Name] != 1 {
+			if !ok || bound[lhs.Name] != 1 || isParam[lhs.Name] {
 				return true
 			}
 			if t, ok := typeOf(as.RHS, scope); ok {

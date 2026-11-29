@@ -91,6 +91,11 @@ func TestResultAttributesAreChecked(t *testing.T) {
 	}
 }
 
+func TestLocalNameBoundOnceFromAResultIsChecked(t *testing.T) {
+	problems := checkSchema(t, "    r = api.get(\"/\")\n    expect(r.stat, \"status\").to_equal(200)\n")
+	wantProblem(t, problems, "unknown_attribute", flowFile, 6, 14)
+}
+
 func TestDerivedSurfaceIsChecked(t *testing.T) {
 	problems := checkSchema(t, "    authed = api.with_headers({\"a\": \"b\"})\n    authed.gett(\"/\")\n")
 	wantProblem(t, problems, "unknown_primitive", flowFile, 6, 12)
@@ -100,6 +105,21 @@ func TestReassignedNamesAreNotChecked(t *testing.T) {
 	problems := checkSchema(t, "    r = shell.run(\"ls\")\n    r = struct(x = 1)\n    expect(r.x, \"x\").to_equal(1)\n    f = lambda shell: shell.anything\n")
 	if len(problems) != 0 {
 		t.Fatalf("problems = %v, want none", problems)
+	}
+}
+
+func TestParamsReassignedOnceAreNotChecked(t *testing.T) {
+	cases := map[string]string{
+		"ctx":     "\"\"\"Reassigns ctx.\"\"\"\n\ndef verify(ctx, api):\n    ctx.step(\"s\")\n    ctx = api\n",
+		"surface": "\"\"\"Reassigns a surface.\"\"\"\n\ndef verify(ctx, shell, api):\n    ctx.step(\"s\")\n    shell.run(\"ls\")\n    shell = api\n",
+		"local function": "\"\"\"Reassigns a local function's parameter.\"\"\"\n\ndef listing(shell, api):\n    shell.run(\"ls\")\n    shell = api\n\ndef verify(ctx, api):\n    ctx.step(\"s\")\n    listing(struct(run = lambda c: c), api)\n",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			if problems := checkSurfaceFlow(t, src); len(problems) != 0 {
+				t.Fatalf("problems = %v, want none", problems)
+			}
+		})
 	}
 }
 
