@@ -1,11 +1,13 @@
 package flow
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"go.starlark.net/resolve"
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 )
@@ -25,7 +27,9 @@ type header struct {
 
 // readHeader finds the flow header in f and evaluates its arguments. f
 // must not have been resolved yet: it is parsed only for this. The
-// header's arguments may use only literals and predeclared names.
+// header is read before the flow runs, so its arguments may use only
+// literals and predeclared names. A header call inside a def or lambda is
+// rejected.
 func readHeader(f *syntax.File) (header, error) {
 	var calls []*syntax.CallExpr
 	for _, stmt := range f.Stmts {
@@ -35,27 +39,23 @@ func readHeader(f *syntax.File) (header, error) {
 					id.NamePos, headerName, headerUsage)
 			}
 		}
-		if def, ok := stmt.(*syntax.DefStmt); ok {
-			var nested *syntax.CallExpr
-			for _, s := range def.Body {
-				syntax.Walk(s, func(n syntax.Node) bool {
-					if call := headerCall(n); call != nil && nested == nil {
-						nested = call
-					}
-					return nested == nil
-				})
-			}
-			if nested != nil {
-				return header{}, fmt.Errorf("%s: %s(...) is the flow header; call it once at the top level of the file, not inside %s", nested.Lparen, headerName, def.Name.Name)
-			}
-			continue
-		}
+		var nested *syntax.CallExpr
 		syntax.Walk(stmt, func(n syntax.Node) bool {
+			switch n := n.(type) {
+			case *syntax.DefStmt, *syntax.LambdaExpr:
+				if nested == nil {
+					nested = headerCallIn(n)
+				}
+				return false
+			}
 			if call := headerCall(n); call != nil {
 				calls = append(calls, call)
 			}
 			return true
 		})
+		if nested != nil {
+			return header{}, fmt.Errorf("%s: %s(...) is the flow header; call it once at the top level of the file, not inside a function", nested.Lparen, headerName)
+		}
 	}
 	switch len(calls) {
 	case 0:
@@ -78,12 +78,28 @@ func readHeader(f *syntax.File) (header, error) {
 		}
 	}
 	if _, err := starlark.EvalExprOptions(fileOptions, &starlark.Thread{Name: "header"}, calls[0], env); err != nil {
+		var resolveErrs resolve.ErrorList
+		if errors.As(err, &resolveErrs) {
+			return header{}, fmt.Errorf("%s: %s; header arguments must be literals, since the header is read before the flow runs", resolveErrs[0].Pos, resolveErrs[0].Msg)
+		}
 		if evalErr, ok := err.(*starlark.EvalError); ok {
 			err = fmt.Errorf("%s", evalErr.Msg)
 		}
 		return header{}, fmt.Errorf("%s: %w", calls[0].Lparen, err)
 	}
 	return h, nil
+}
+
+// headerCallIn gives the first call of the flow header inside n, or nil.
+func headerCallIn(n syntax.Node) *syntax.CallExpr {
+	var found *syntax.CallExpr
+	syntax.Walk(n, func(n syntax.Node) bool {
+		if found == nil {
+			found = headerCall(n)
+		}
+		return found == nil
+	})
+	return found
 }
 
 // headerCall gives n if it is a call of the flow header.

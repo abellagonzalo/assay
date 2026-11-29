@@ -88,3 +88,17 @@ func TestAssigningTheFlowHeaderGivesAHint(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowHeaderInsideALambdaIsRejected(t *testing.T) {
+	err := loadError(t, tagged(`late = lambda: flow(tags = ["late"])`))
+	if !strings.Contains(err.Error(), "top level") {
+		t.Errorf("error = %v, want one saying the header belongs at top level", err)
+	}
+}
+
+func TestFlowHeaderArgumentsMustBeLiterals(t *testing.T) {
+	err := loadError(t, tagged("T = [\"a\"]\nflow(tags = T)"))
+	if strings.Count(err.Error(), "f.star") != 1 || !strings.Contains(err.Error(), "literal") {
+		t.Errorf("error = %v, want it located once and saying header arguments must be literals", err)
+	}
+}
