@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	starlarktime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 
 	"github.com/abellagonzalo/assay/surface"
@@ -77,6 +78,10 @@ func convert(v starlark.Value, kinds surface.Kind) (any, error) {
 	case starlark.Bytes:
 		if kinds&surface.Bytes != 0 {
 			return []byte(v), nil
+		}
+	case starlarktime.Duration:
+		if kinds&surface.Duration != 0 {
+			return time.Duration(v), nil
 		}
 	case starlark.Bool:
 		if kinds&surface.Bool != 0 {

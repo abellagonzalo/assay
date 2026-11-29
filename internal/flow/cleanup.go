@@ -34,6 +34,9 @@ func (c *ctxValue) deferBuiltin(thread *starlark.Thread, b *starlark.Builtin, ar
 	if !ok {
 		return nil, fmt.Errorf("%s: %s is not callable", b.Name(), args[0].Type())
 	}
+	if err := notInPoll(thread, b.Name()); err != nil {
+		return nil, err
+	}
 	if c.st.inCleanup {
 		return nil, fmt.Errorf("%s: a cleanup cannot register cleanups", b.Name())
 	}

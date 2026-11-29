@@ -1,0 +1,305 @@
+package assay_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/abellagonzalo/assay"
+	"github.com/abellagonzalo/assay/evidence"
+)
+
+// pollEvents gives the poll_started and poll_finished events of a run, and
+// the expect events recorded for its attempts, in order.
+func pollEvents(t *testing.T, events []evidence.Event) (started, finished *evidence.Event, attempts []evidence.Event) {
+	t.Helper()
+	for i := range events {
+		e := &events[i]
+		switch {
+		case e.Type == evidence.PollStarted:
+			started = e
+		case e.Type == evidence.PollFinished:
+			finished = e
+		case e.Type == evidence.Expect && e.Attempt > 0:
+			attempts = append(attempts, *e)
+		}
+	}
+	if started == nil || finished == nil {
+		t.Fatalf("no poll_started/poll_finished in %v", types(events))
+	}
+	if got := finished.Payload.(*evidence.PollFinishedData).Poll; got != started.Seq {
+		t.Errorf("poll_finished links to e%d, want e%d", got, started.Seq)
+	}
+	return started, finished, attempts
+}
+
+func TestPollReturnsTheValueThatMatchedAndRecordsEveryAttempt(t *testing.T) {
+	v, events := runFlow(t, `"""A value becomes ready on the third attempt."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    seen = []
+    got = poll(lambda: seen.append(1) or len(seen), until = lambda n: n == 3, interval = "1ms")
+    expect(got, "value").to_equal(3)
+`)
+	if v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	_, finished, attempts := pollEvents(t, events)
+	if len(attempts) != 3 {
+		t.Fatalf("attempts recorded = %d, want 3", len(attempts))
+	}
+	for i, e := range attempts {
+		d := e.Payload.(*evidence.ExpectData)
+		if e.Attempt != i+1 || d.Actual != float64(i+1) || d.OK != (i == 2) {
+			t.Errorf("attempt %d = #%d actual %v ok %v", i+1, e.Attempt, d.Actual, d.OK)
+		}
+		if wantFinal := i == 2; d.Final != nil && *d.Final != wantFinal || d.Final == nil && !wantFinal {
+			t.Errorf("attempt %d final = %v, want %v", i+1, d.Final, wantFinal)
+		}
+	}
+	fd := finished.Payload.(*evidence.PollFinishedData)
+	if fd.Outcome != evidence.PollMatched || fd.Attempts != 3 || fd.Value != float64(3) || finished.DurationMS == nil {
+		t.Errorf("poll_finished = %+v", fd)
+	}
+}
+
+func TestExhaustedPollFailsCitingTheLastAttempt(t *testing.T) {
+	v, events := runFlow(t, `"""A value never becomes ready."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    seen = []
+    poll(lambda: seen.append(1) or "pending-%d" % len(seen), until = lambda s: s == "ready", timeout = "30ms", interval = "10ms")
+    ctx.step("Never reached")
+`)
+	if v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, "flow.star:6:9: poll exhausted") {
+		t.Fatalf("verdict = %q (%s), want fail located at the poll", v.Verdict, v.Reason)
+	}
+	_, finished, attempts := pollEvents(t, events)
+	fd := finished.Payload.(*evidence.PollFinishedData)
+	last := fmt.Sprintf("pending-%d", len(attempts))
+	if !strings.Contains(v.Reason, `returned "`+last+`"`) {
+		t.Errorf("reason %q does not cite the last attempt's %q", v.Reason, last)
+	}
+	if fd.Outcome != evidence.PollExhausted || fd.Attempts != len(attempts) || fd.Value != last || len(attempts) < 2 {
+		t.Errorf("poll_finished = %+v after %d attempts", fd, len(attempts))
+	}
+	for i, e := range attempts {
+		final := e.Payload.(*evidence.ExpectData).Final
+		if isLast := i == len(attempts)-1; isLast != (final == nil) {
+			t.Errorf("attempt %d final = %v; only the last should be final", i+1, final)
+		}
+	}
+}
+
+func TestExhaustedPollWithCheckFalseReturnsWhatHappened(t *testing.T) {
+	v, events := runFlow(t, `"""A wait that may run out."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    r = poll(lambda: "pending", until = lambda s: s == "ready", timeout = 0.02, interval = 0.01, check = False)
+    expect(r.matched, "matched").to_equal(False)
+    expect(r.value, "value").to_equal("pending")
+    expect(r.attempts, "attempts").to_be_at_least(2)
+`)
+	if v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	_, _, attempts := pollEvents(t, events)
+	for i, e := range attempts {
+		if f := e.Payload.(*evidence.ExpectData).Final; f == nil || *f {
+			t.Errorf("attempt %d final = %v; with check=False no attempt is the flow's failure", i+1, f)
+		}
+	}
+}
+
+func TestPollTreatsSurfaceFailuresInFnAsNonMatches(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": terminalConfig,
+		"flows/flow.star": `"""A command fails until its file appears."""
+
+def verify(ctx, shell):
+    ctx.step("Wait")
+    marker = ctx.uid("mark")
+    seen = []
+    r = poll(lambda: seen.append(1) or shell.run("test -f /tmp/" + marker + " && echo up") if len(seen) < 3 else shell.run("touch /tmp/" + marker + " && echo up"),
+             until = lambda r: r.stdout.strip() == "up", interval = "1ms")
+    shell.run("rm -f /tmp/" + marker)
+    expect(len(seen), "attempts").to_equal(3)
+`,
+	})
+	res := run(t, root)
+	v := flowVerdict(t, res)
+	if v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	_, _, attempts := pollEvents(t, readEvents(t, res.RunDir))
+	for i, e := range attempts[:2] {
+		if d := e.Payload.(*evidence.ExpectData); d.OK || !strings.Contains(d.Message, "exit") {
+			t.Errorf("attempt %d = %+v, want a non-match citing the failed command", i+1, d)
+		}
+	}
+}
+
+func TestPollKeepsGoingThroughADroppedConnection(t *testing.T) {
+	var mu sync.Mutex
+	dropped := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/health" && dropped < 2 {
+			dropped++
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	root := project(t, map[string]string{"config.yaml": httpConfig(srv.URL, ""), "flows/flow.star": `"""The service comes up."""
+
+def verify(ctx, api):
+    ctx.step("Wait")
+    poll(lambda: api.get("/health"), until = lambda r: r.status == 200, interval = "1ms")
+`})
+	res := runWith(t, root, assay.RunOptions{})
+	if v := flowVerdict(t, res); v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	events := readEvents(t, res.RunDir)
+	var callAttempts []int
+	for _, e := range events {
+		if e.Type == evidence.CallStarted || e.Type == evidence.CallFinished {
+			callAttempts = append(callAttempts, e.Attempt)
+		}
+	}
+	if want := []int{1, 1, 2, 2, 3, 3}; !slices.Equal(callAttempts, want) {
+		t.Errorf("call events' attempts = %v, want %v", callAttempts, want)
+	}
+	_, finished, attempts := pollEvents(t, events)
+	if fd := finished.Payload.(*evidence.PollFinishedData); fd.Attempts != 3 || len(attempts) != 3 {
+		t.Errorf("poll_finished = %+v, want a match on attempt 3", fd)
+	}
+	if d := attempts[0].Payload.(*evidence.ExpectData); d.OK || !strings.Contains(d.Message, "failed: ") {
+		t.Errorf("attempt 1 = %+v, want a non-match citing the transport failure", d)
+	}
+}
+
+func TestErrorsInPollCallbacksEndTheFlowAtOnce(t *testing.T) {
+	cases := map[string]struct{ call, reason string }{
+		"starlark error in fn":    {`poll(lambda: 1 // 0, until = lambda n: True)`, "division by zero"},
+		"starlark error in until": {`poll(lambda: 1, until = lambda n: n.missing)`, "missing"},
+		"until not a bool":        {`poll(lambda: [1], until = lambda n: n)`, "until must return a bool"},
+		"expect in until":         {`poll(lambda: 1, until = lambda n: expect(n, "n").to_equal(1))`, "expect cannot be called inside a poll callback"},
+		"step in fn":              {`poll(lambda: ctx.step("Inner"), until = lambda n: True)`, "ctx.step cannot be called inside a poll callback"},
+		"defer in fn":             {`poll(lambda: ctx.defer(print), until = lambda n: True)`, "ctx.defer cannot be called inside a poll callback"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			v, events := runFlow(t, `"""A poll whose callback is broken."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    `+tc.call+`
+`)
+			if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor || !strings.Contains(v.Reason, tc.reason) {
+				t.Fatalf("verdict = %q kind %q (%s), want an author error saying %q", v.Verdict, v.Kind, v.Reason, tc.reason)
+			}
+			_, finished, _ := pollEvents(t, events)
+			if fd := finished.Payload.(*evidence.PollFinishedData); fd.Outcome != evidence.PollError || fd.Attempts != 0 {
+				t.Errorf("poll_finished = %+v, want error before any attempt completed", fd)
+			}
+		})
+	}
+}
+
+func TestPollTimeoutsAndIntervalsAcceptSecondsAndDurations(t *testing.T) {
+	for _, arg := range []string{`5`, `"5s"`, `5.0`, `time.second * 5`} {
+		t.Run(arg, func(t *testing.T) {
+			v, events := runFlow(t, `"""Timeouts in any form."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    poll(lambda: 1, until = lambda n: True, timeout = `+arg+`, interval = `+arg+`)
+`)
+			if v.Verdict != assay.VerdictPass {
+				t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+			}
+			started, _, _ := pollEvents(t, events)
+			if d := started.Payload.(*evidence.PollStartedData); d.Timeout != "5s" || d.Interval != "5s" || !d.Check {
+				t.Errorf("poll_started = %+v, want 5s/5s/check", d)
+			}
+		})
+	}
+}
+
+func TestPollDefaultsToThirtySecondsEverySecond(t *testing.T) {
+	_, events := runFlow(t, `"""Defaults."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    poll(lambda: 1, until = lambda n: True)
+`)
+	started, _, _ := pollEvents(t, events)
+	if d := started.Payload.(*evidence.PollStartedData); d.Timeout != "30s" || d.Interval != "1s" {
+		t.Errorf("poll_started = %+v, want 30s/1s", d)
+	}
+}
+
+func TestPollRejectsNonPositiveDurations(t *testing.T) {
+	v, _ := runFlow(t, `"""A zero interval."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    poll(lambda: 1, until = lambda n: True, interval = 0)
+`)
+	if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor || !strings.Contains(v.Reason, "must be positive") {
+		t.Errorf("verdict = %q kind %q (%s), want an author error", v.Verdict, v.Kind, v.Reason)
+	}
+}
+
+func TestPollStopsWaitingWhenTheRunIsCancelled(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/flow.star": `"""A long wait."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    poll(lambda: 1, until = lambda n: False, timeout = "2h", interval = "1h")
+`})
+	p, err := assay.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res, err := p.Run(ctx, assay.RunOptions{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("poll kept waiting after the run was cancelled")
+	}
+	if v := flowVerdict(t, res); v.Verdict != assay.VerdictError || !strings.Contains(v.Reason, "poll interrupted") {
+		t.Errorf("verdict = %q (%s), want error saying the poll was interrupted", v.Verdict, v.Reason)
+	}
+}
+
+func TestTimeModuleGivesDurationsButNoUnrecordedClock(t *testing.T) {
+	v, _ := runFlow(t, `"""Durations come from time; the clock from ctx.now()."""
+
+def verify(ctx):
+    ctx.step("Time")
+    expect(str(time.second * 90), "duration").to_equal("1m30s")
+    expect(hasattr(time, "now"), "time.now").to_equal(False)
+`)
+	if v.Verdict != assay.VerdictPass {
+		t.Errorf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+}

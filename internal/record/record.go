@@ -21,6 +21,7 @@ type Recorder struct {
 
 	// Current context, stamped on every event.
 	Flow, Phase, Step string
+	Attempt           int
 }
 
 // Create creates events.jsonl in runDir. onEvent, if not nil, sees each event
@@ -51,7 +52,7 @@ func (r *Recorder) write(e evidence.Event) int64 {
 	r.seq++
 	e.Seq = r.seq
 	e.TS = time.Now().UTC()
-	e.Flow, e.Phase, e.Step = r.Flow, r.Phase, r.Step
+	e.Flow, e.Phase, e.Step, e.Attempt = r.Flow, r.Phase, r.Step, r.Attempt
 	line, err := json.Marshal(e)
 	if err == nil {
 		_, err = r.f.Write(append(line, '\n'))

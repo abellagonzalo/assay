@@ -64,11 +64,14 @@ func (v *surfaceValue) Attr(name string) (starlark.Value, error) {
 }
 
 // callError ends a phase when a surface call fails under check=True, times
-// out or cannot be made.
+// out or cannot be made. surfaceFailed says the call failed in the system
+// under test or on the way to it, a protocol or transport failure, which a
+// poll attempt counts as a non-match.
 type callError struct {
-	verdict evidence.Verdict
-	kind    evidence.ErrorKind
-	msg     string
+	verdict       evidence.Verdict
+	kind          evidence.ErrorKind
+	msg           string
+	surfaceFailed bool
 }
 
 func (e *callError) Error() string { return e.msg }
@@ -105,7 +108,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	delete(goArgs, "timeout")
 	if p.Check != nil {
 		if err := p.Check(v.s.Config); err != nil {
-			return nil, &callError{evidence.VerdictError, evidence.KindAuthor, fmt.Sprintf("%s: %s cannot be used with this binding: %v", where, name, err)}
+			return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindAuthor, msg: fmt.Sprintf("%s: %s cannot be used with this binding: %v", where, name, err)}
 		}
 	}
 
@@ -162,8 +165,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	case err == nil:
 		return toStarlark(result), nil
 	case timedOut:
-		return nil, &callError{evidence.VerdictError, evidence.KindEnvironment,
-			fmt.Sprintf("%s: %s: timeout (scope: call): did not finish within %s", where, name, timeout)}
+		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: timeout (scope: call): did not finish within %s", where, name, timeout), surfaceFailed: true}
 	}
 	return classifyCall(where, name, err, check)
 }
@@ -174,18 +176,18 @@ func classifyCall(where, name string, err error, check bool) (starlark.Value, er
 	var serr *surface.Error
 	if !errors.As(err, &serr) {
 		// An unclassified error is treated as a transport failure.
-		return nil, &callError{evidence.VerdictError, evidence.KindEnvironment, fmt.Sprintf("%s: %s: %v", where, name, err)}
+		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %v", where, name, err), surfaceFailed: true}
 	}
 	switch serr.Class {
 	case surface.ClassProtocol:
 		if !check {
 			return toStarlark(serr.Result), nil
 		}
-		return nil, &callError{evidence.VerdictFail, "", fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
+		return nil, &callError{verdict: evidence.VerdictFail, msg: fmt.Sprintf("%s: %s: %s", where, name, serr.Error()), surfaceFailed: true}
 	case surface.ClassAuthor:
-		return nil, &callError{evidence.VerdictError, evidence.KindAuthor, fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
+		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindAuthor, msg: fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
 	default:
-		return nil, &callError{evidence.VerdictError, evidence.KindEnvironment, fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
+		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, serr.Error()), surfaceFailed: true}
 	}
 }
 

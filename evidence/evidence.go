@@ -48,6 +48,10 @@ const (
 	DeferRegistered Type = "defer_registered"
 	CleanupFinished Type = "cleanup_finished"
 	Finding         Type = "finding"
+	// PollStarted and PollFinished bracket a poll; the events of each of
+	// its attempts carry the attempt's number.
+	PollStarted  Type = "poll_started"
+	PollFinished Type = "poll_finished"
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -90,6 +94,7 @@ type Event struct {
 	Flow       string
 	Phase      string
 	Step       string
+	Attempt    int
 	DurationMS *int64
 	Payload    any
 }
@@ -247,7 +252,10 @@ type CallFinishedData struct {
 // ExpectData is the payload of an expect event: one expectation, the value
 // it observed in full, and whether it held. Message explains a failure;
 // Paths lists, for a failed to_equal, every path where actual and expected
-// differ.
+// differ. An expect event inside a poll judges one attempt with the
+// poll's until predicate; Final is false when that judgement is not the
+// flow's failure: an attempt the poll went on after, or any attempt of a
+// poll with check=False.
 type ExpectData struct {
 	Label    string   `json:"label"`
 	Matcher  string   `json:"matcher"`
@@ -257,6 +265,38 @@ type ExpectData struct {
 	OK       bool     `json:"ok"`
 	Message  string   `json:"message,omitempty"`
 	Paths    []string `json:"paths,omitempty"`
+	Final    *bool    `json:"final,omitempty"`
+}
+
+// PollStartedData is the payload of a poll_started event: how long the
+// poll may wait, how long it waits between attempts, and whether running
+// out fails the flow.
+type PollStartedData struct {
+	Timeout  string `json:"timeout"`
+	Interval string `json:"interval"`
+	Check    bool   `json:"check"`
+}
+
+// PollOutcome is how a poll ended.
+type PollOutcome string
+
+// The poll outcomes: an attempt matched, the poll ran out of time, or an
+// error in its callbacks ended it at once.
+const (
+	PollMatched   PollOutcome = "matched"
+	PollExhausted PollOutcome = "exhausted"
+	PollError     PollOutcome = "error"
+)
+
+// PollFinishedData is the payload of a poll_finished event. Poll is the
+// seq of its poll_started; Attempts counts the attempts made and Value is
+// what the last one returned.
+type PollFinishedData struct {
+	Poll     int64       `json:"poll"`
+	Outcome  PollOutcome `json:"outcome"`
+	Attempts int         `json:"attempts"`
+	Value    any         `json:"value,omitempty"`
+	Error    string      `json:"error,omitempty"`
 }
 
 func newPayload(t Type) any {
@@ -291,6 +331,10 @@ func newPayload(t Type) any {
 		return &CleanupFinishedData{}
 	case Finding:
 		return &FindingData{}
+	case PollStarted:
+		return &PollStartedData{}
+	case PollFinished:
+		return &PollFinishedData{}
 	}
 	return nil
 }
@@ -302,13 +346,14 @@ type envelope struct {
 	Flow       string    `json:"flow,omitempty"`
 	Phase      string    `json:"phase,omitempty"`
 	Step       string    `json:"step,omitempty"`
+	Attempt    int       `json:"attempt,omitempty"`
 	DurationMS *int64    `json:"duration_ms,omitempty"`
 }
 
 // MarshalJSON writes the event as one flat JSON object: the envelope fields
 // followed by the payload's fields.
 func (e Event) MarshalJSON() ([]byte, error) {
-	head, err := json.Marshal(envelope{e.Seq, e.TS, e.Type, e.Flow, e.Phase, e.Step, e.DurationMS})
+	head, err := json.Marshal(envelope{e.Seq, e.TS, e.Type, e.Flow, e.Phase, e.Step, e.Attempt, e.DurationMS})
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +377,7 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &env); err != nil {
 		return err
 	}
-	*e = Event{Seq: env.Seq, TS: env.TS, Type: env.Type, Flow: env.Flow, Phase: env.Phase, Step: env.Step, DurationMS: env.DurationMS}
+	*e = Event{Seq: env.Seq, TS: env.TS, Type: env.Type, Flow: env.Flow, Phase: env.Phase, Step: env.Step, Attempt: env.Attempt, DurationMS: env.DurationMS}
 	if p := newPayload(env.Type); p != nil {
 		if err := json.Unmarshal(data, p); err != nil {
 			return fmt.Errorf("%s payload: %w", env.Type, err)

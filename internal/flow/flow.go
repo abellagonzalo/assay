@@ -333,6 +333,8 @@ type state struct {
 	cleanups    []deferred
 	inCleanup   bool
 	cleanupSite syntax.Position
+	// inPoll counts the polls whose callbacks are running.
+	inPoll int
 }
 
 // callerPos gives where the builtin running on thread was called from: its

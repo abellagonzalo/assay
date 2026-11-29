@@ -21,6 +21,29 @@ var predeclared = starlark.StringDict{
 	"expect": starlark.NewBuiltin("expect", expectBuiltin),
 	"struct": starlark.NewBuiltin("struct", starlarkstruct.Make),
 	"fail":   starlark.NewBuiltin("fail", failBuiltin),
+	"poll":   starlark.NewBuiltin("poll", pollBuiltin),
+	"time":   timeModule(),
+}
+
+// timeModule is Starlark's time module without time.now: a flow reads the
+// clock only through ctx.now(), which records what it read.
+func timeModule() *starlarkstruct.Module {
+	members := starlark.StringDict{}
+	for name, v := range starlarktime.Module.Members {
+		if name != "now" {
+			members[name] = v
+		}
+	}
+	return &starlarkstruct.Module{Name: "time", Members: members}
+}
+
+// notInPoll refuses fn, which must not run inside a poll callback: there,
+// until= is a bool predicate, and expect comes after poll returns.
+func notInPoll(thread *starlark.Thread, fn string) error {
+	if stateOf(thread).inPoll > 0 {
+		return fmt.Errorf("%s cannot be called inside a poll callback; make until= return a bool and call expect, ctx.step or ctx.defer after poll returns", fn)
+	}
+	return nil
 }
 
 // failBuiltin is Starlark's fail, but ends the flow with an environment
@@ -35,7 +58,7 @@ func failBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 	}
 	_, err := starlark.Universe["fail"].(*starlark.Builtin).CallInternal(thread, args, kwargs)
 	where := callerPos(thread).String()
-	return nil, &callError{evidence.VerdictError, evidence.KindEnvironment, fmt.Sprintf("%s: %v", where, err)}
+	return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %v", where, err)}
 }
 
 // ctxValue is the ctx a flow's phases receive.
@@ -96,6 +119,9 @@ func (c *ctxValue) step(thread *starlark.Thread, b *starlark.Builtin, args starl
 	if strings.TrimSpace(title) == "" {
 		return nil, fmt.Errorf("%s: title must not be empty", b.Name())
 	}
+	if err := notInPoll(thread, b.Name()); err != nil {
+		return nil, err
+	}
 	if c.st.rec.Phase != verifyPhase {
 		return nil, fmt.Errorf("%s: steps belong in verify; setup only prepares data", b.Name())
 	}
@@ -104,7 +130,10 @@ func (c *ctxValue) step(thread *starlark.Thread, b *starlark.Builtin, args starl
 }
 
 // expectBuiltin implements expect(actual, label).
-func expectBuiltin(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func expectBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := notInPoll(thread, b.Name()); err != nil {
+		return nil, err
+	}
 	var actual starlark.Value
 	var label string
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 2, &actual, &label); err != nil {
