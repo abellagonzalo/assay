@@ -421,27 +421,29 @@ type state struct {
 	polls []*activePoll
 }
 
-// activePoll is a poll whose callbacks are running: when it must end, and
-// the seqs of the calls its current attempt has made.
+// activePoll is a poll whose callbacks are running: the seq of its
+// poll_started, when it started and must end, and the seqs of the calls
+// its current attempt has made.
 type activePoll struct {
-	deadline time.Time
-	calls    []int64
+	seq         int64
+	start, ends time.Time
+	calls       []int64
 }
 
 // capTimeout gives the timeout a surface call runs with: its own, or the
 // time left before the innermost running poll must end, if that is
-// shorter. An inner poll's deadline never passes an outer one's.
+// shorter. An inner poll never ends after an outer one.
 func (st *state) capTimeout(timeout time.Duration) time.Duration {
 	if len(st.polls) == 0 {
 		return timeout
 	}
-	left := time.Until(st.polls[len(st.polls)-1].deadline).Round(time.Millisecond)
+	left := time.Until(st.polls[len(st.polls)-1].ends).Round(time.Millisecond)
 	return max(min(timeout, left), time.Millisecond)
 }
 
-// called notes a call_started, seq, in the current attempt of every
+// noteCall adds a call_started, seq, to the current attempt of every
 // running poll.
-func (st *state) called(seq int64) {
+func (st *state) noteCall(seq int64) {
 	for _, p := range st.polls {
 		p.calls = append(p.calls, seq)
 	}

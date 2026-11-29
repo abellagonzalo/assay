@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"go.starlark.net/starlark"
@@ -121,7 +122,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	seq := st.emitWork(thread, evidence.CallStarted, &evidence.CallStartedData{
 		Surface: v.s.Name, Type: v.s.Type.Name, Primitive: p.Name, Args: recorded,
 	})
-	st.called(seq)
+	st.noteCall(seq)
 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
@@ -204,7 +205,7 @@ type objectValue struct{ v surface.Value }
 var _ starlark.HasAttrs = (*objectValue)(nil)
 
 func (o *objectValue) String() string {
-	return fmt.Sprintf("%s(%s)", o.v.Object.Name, starlarkFields(o.v))
+	return fmt.Sprintf("%s(%s)", o.v.Object.Name, starlarkFields(o.v, false))
 }
 func (o *objectValue) Type() string         { return o.v.Object.Name }
 func (o *objectValue) Freeze()              {}
@@ -252,13 +253,15 @@ func (o *objectValue) Attr(name string) (starlark.Value, error) {
 	return nil, nil
 }
 
-func starlarkFields(v surface.Value) string {
-	var out []byte
-	for i, f := range v.Object.Fields {
-		if i > 0 {
-			out = append(out, ", "...)
+// starlarkFields gives v's fields as name=value pairs, without its
+// Verbose fields when brief is set.
+func starlarkFields(v surface.Value, brief bool) string {
+	var out []string
+	for _, f := range v.Object.Fields {
+		if brief && f.Verbose {
+			continue
 		}
-		out = fmt.Appendf(out, "%s=%s", f.Name, toStarlark(v.Fields[f.Name]).String())
+		out = append(out, f.Name+"="+toStarlark(v.Fields[f.Name]).String())
 	}
-	return string(out)
+	return strings.Join(out, ", ")
 }

@@ -58,9 +58,9 @@ var HTTPResponse = &surface.Object{
 	Name: "HttpResponse",
 	Fields: []surface.Field{
 		{Name: "status", Kind: surface.Int, Desc: "the status code"},
-		{Name: "headers", Kind: surface.Map, Desc: "the response headers, with lowercased names and repeated headers joined with \", \""},
+		{Name: "headers", Kind: surface.Map, Desc: "the response headers, with lowercased names and repeated headers joined with \", \"", Verbose: true},
 		{Name: "text", Kind: surface.String, Desc: "the body as text"},
-		{Name: "body", Kind: surface.Bytes, Desc: "the body as bytes"},
+		{Name: "body", Kind: surface.Bytes, Desc: "the body as bytes", Verbose: true},
 	},
 	Methods: []surface.Method{
 		{Name: "json", Desc: "the body parsed as JSON", Func: parseJSON},

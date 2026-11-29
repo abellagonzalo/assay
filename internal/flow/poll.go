@@ -3,7 +3,6 @@ package flow
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"go.starlark.net/starlark"
@@ -17,19 +16,12 @@ import (
 const maxShort = 200
 
 // shortForm gives a value as poll messages and evidence show it: its
-// Starlark form, without a result object's map and bytes fields (an HTTP
+// Starlark form, without a result object's Verbose fields (such as an HTTP
 // response's headers and raw body), cut to maxShort characters.
 func shortForm(v starlark.Value) string {
 	s := v.String()
 	if o, ok := v.(*objectValue); ok {
-		var fields []string
-		for _, f := range o.v.Object.Fields {
-			if f.Kind == surface.Map || f.Kind == surface.Bytes {
-				continue
-			}
-			fields = append(fields, f.Name+"="+toStarlark(o.v.Fields[f.Name]).String())
-		}
-		s = o.v.Object.Name + "(" + strings.Join(fields, ", ") + ")"
+		s = o.v.Object.Name + "(" + starlarkFields(o.v, true) + ")"
 	}
 	if r := []rune(s); len(r) > maxShort {
 		return string(r[:maxShort]) + "…"
@@ -112,9 +104,9 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 		st.rec.Finish(evidence.PollFinished, start, finished)
 	}
 
-	active := &activePoll{deadline: start.Add(p.timeout)}
-	if n := len(st.polls); n > 0 && st.polls[n-1].deadline.Before(active.deadline) {
-		active.deadline = st.polls[n-1].deadline
+	active := &activePoll{seq: seq, start: start, ends: start.Add(p.timeout)}
+	if n := len(st.polls); n > 0 && st.polls[n-1].ends.Before(active.ends) {
+		active.ends = st.polls[n-1].ends
 	}
 	outer := st.rec.Attempt
 	st.polls = append(st.polls, active)
@@ -136,7 +128,7 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 			finish(evidence.PollError)
 			return nil, err
 		}
-		p.record(st, seq, n, start, a, active.calls)
+		active.record(st, n, a)
 		st.rec.Attempt = outer
 		finished.Attempts, finished.Value = n, a.short()
 
@@ -144,7 +136,7 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 			finish(evidence.PollMatched)
 			return p.result(a, n), nil
 		}
-		if time.Now().Add(p.interval).After(active.deadline) {
+		if time.Now().Add(p.interval).After(active.ends) {
 			finish(evidence.PollExhausted)
 			if !p.check {
 				return p.result(a, n), nil
@@ -186,17 +178,17 @@ func (p *poll) attempt(thread *starlark.Thread) (attempt, error) {
 	return attempt{value: v, matched: bool(matched)}, nil
 }
 
-// record emits the poll_attempt event for attempt n of the poll started
-// by the poll_started poll at start: a, and the calls it made.
-func (p *poll) record(st *state, poll int64, n int, start time.Time, a attempt, calls []int64) {
+// record emits the poll_attempt event for attempt n: a, and the calls it
+// made.
+func (p *activePoll) record(st *state, n int, a attempt) {
 	st.rec.Emit(evidence.PollAttempt, &evidence.PollAttemptData{
-		Poll:      poll,
+		Poll:      p.seq,
 		Attempt:   n,
-		ElapsedMS: time.Since(start).Milliseconds(),
+		ElapsedMS: time.Since(p.start).Milliseconds(),
 		Matched:   a.matched,
 		Value:     a.short(),
 		Failure:   a.failure,
-		Calls:     append([]int64{}, calls...),
+		Calls:     append([]int64{}, p.calls...),
 	})
 }
 

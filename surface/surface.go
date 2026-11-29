@@ -100,11 +100,14 @@ type Param struct {
 	Desc     string
 }
 
-// Field is one field of an Object.
+// Field is one field of an Object. A Verbose field, such as an HTTP
+// response's headers, is left out of the short form the engine gives of a
+// value in poll messages and evidence.
 type Field struct {
-	Name string
-	Kind Kind
-	Desc string
+	Name    string
+	Kind    Kind
+	Desc    string
+	Verbose bool
 }
 
 // Method is a method of an Object, e.g. CommandResult.json(). Its errors are

@@ -317,6 +317,7 @@ def verify(ctx):
 
 // slowServer answers after 3s, or when the client gives up.
 func slowServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(3 * time.Second):
@@ -476,5 +477,19 @@ def verify(ctx):
 	}
 	if v.Verdict != assay.VerdictPass {
 		t.Errorf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+}
+
+func TestSQLPollAttemptsRecordWhyTheStatementFailed(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": sqlConfig(postgresDB(t, ""), ""), "flows/flow.star": `"""The table never appears."""
+
+def verify(ctx, db):
+    ctx.step("Wait")
+    poll(lambda: db.query("SELECT * FROM not_there", check = False), until = lambda r: r.error == None, timeout = "1s", interval = "200ms", check = False)
+`})
+	res := runWith(t, root, assay.RunOptions{})
+	_, _, attempts := pollEvents(t, readEvents(t, res.RunDir))
+	if d := attempts[0].Payload.(*evidence.PollAttemptData); !strings.Contains(d.Value, `error={"code": "42P01"`) {
+		t.Errorf("attempt 1 value = %q, want it to give the statement's error", d.Value)
 	}
 }
