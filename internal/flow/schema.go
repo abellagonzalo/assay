@@ -46,13 +46,14 @@ func primitiveParams(p *surface.Primitive) ([]surface.Param, int) {
 }
 
 // tracked is what the schema check knows a name or expression holds: a
-// surface, possibly derived, a primitive of one not yet called, or a
-// result object.
+// surface, possibly derived, a primitive of one not yet called, a result
+// object, or the phase's ctx.
 type tracked struct {
 	surface string // the surface's name in config
 	typ     *surface.Type
 	prim    *surface.Primitive // set for a primitive referenced without a call
 	object  *surface.Object
+	ctx     bool
 }
 
 // isSurface says whether t is a surface, not one of its primitives.
@@ -69,8 +70,8 @@ type primitiveUse struct {
 // their surface types: the primitives called and their arguments, and the
 // attributes of the result objects they return. It follows a surface into
 // a local function when every call of it passes the same known surface or
-// object. It knows a name only where a function binds it once, from its
-// parameters or from an expression whose type it knows, so it never
+// object, ctx.defer(f, args…) counting as a call f(args…). It knows a name
+// only where a function binds it once, from its parameters or from an expression whose type it knows, so it never
 // reports a name the flow reuses for something else. It gives the
 // primitives referenced.
 func (c *checker) checkSchemas(f *syntax.File, types func(string) *surface.Type) []primitiveUse {
@@ -124,10 +125,14 @@ func (s *schemaScopes) isLocalFunc(name string) bool {
 }
 
 // findCalls finds every call of each local function, and those whose
-// calls it cannot all see.
+// calls it cannot all see. A phase's ctx.defer(f, args…) is a call of f
+// with args.
 func (s *schemaScopes) findCalls(f *syntax.File) {
 	s.calls = map[string][]localCall{}
 	s.opaque = map[string]bool{}
+	// ctxName names the ctx of the phase being walked, or is empty when
+	// the walk is not in a phase or the phase rebinds its ctx.
+	var ctxName string
 	// walk finds the calls in root. A call made in a nested function, or
 	// with no caller, is not one the check can follow.
 	var walk func(root syntax.Node, caller *syntax.DefStmt, nested bool)
@@ -149,6 +154,11 @@ func (s *schemaScopes) findCalls(f *syntax.File) {
 				walk(n.Body, caller, true)
 				return false
 			case *syntax.CallExpr:
+				if !nested && caller != nil {
+					if d, ok := ctxDefer(n, ctxName); ok {
+						n = d
+					}
+				}
 				id, ok := n.Fn.(*syntax.Ident)
 				if !ok || !s.isLocalFunc(id.Name) {
 					return true
@@ -177,6 +187,10 @@ func (s *schemaScopes) findCalls(f *syntax.File) {
 			continue
 		}
 		locals := bindings(caller.Body)
+		ctxName = ""
+		if id := phaseCtx(caller); id != nil && locals[id.Name] == 0 {
+			ctxName = id.Name
+		}
 		for _, p := range caller.Params {
 			if id := paramIdent(p); id != nil {
 				locals[id.Name]++
@@ -194,6 +208,44 @@ func (s *schemaScopes) findCalls(f *syntax.File) {
 	}
 }
 
+// phaseCtx gives the parameter a phase binds its ctx to, or nil when def
+// is not a phase.
+func phaseCtx(def *syntax.DefStmt) *syntax.Ident {
+	if !isPhase(def) || len(def.Params) == 0 {
+		return nil
+	}
+	id, _ := def.Params[0].(*syntax.Ident)
+	return id
+}
+
+// ctxDefer gives the call f(args…) that call makes, when call is
+// ctxName.defer(f, args…) and ctxName is not empty.
+func ctxDefer(call *syntax.CallExpr, ctxName string) (*syntax.CallExpr, bool) {
+	dot, ok := call.Fn.(*syntax.DotExpr)
+	if !ok || ctxName == "" || dot.Name.Name != "defer" {
+		return nil, false
+	}
+	if x, ok := dot.X.(*syntax.Ident); !ok || x.Name != ctxName {
+		return nil, false
+	}
+	return deferredCall(call)
+}
+
+// deferredCall gives the call f(args…) that ctx.defer(f, args…) makes. It
+// gives none when f is passed by name or with * or **.
+func deferredCall(call *syntax.CallExpr) (*syntax.CallExpr, bool) {
+	if len(call.Args) == 0 {
+		return nil, false
+	}
+	if a, ok := call.Args[0].(*syntax.BinaryExpr); ok && a.Op == syntax.EQ {
+		return nil, false
+	}
+	if a, ok := call.Args[0].(*syntax.UnaryExpr); ok && (a.Op == syntax.STAR || a.Op == syntax.STARSTAR) {
+		return nil, false
+	}
+	return &syntax.CallExpr{Fn: call.Args[0], Lparen: call.Lparen, Args: call.Args[1:], Rparen: call.Rparen}, true
+}
+
 // scope gives what the check knows the names of def's body hold.
 func (s *schemaScopes) scope(def *syntax.DefStmt) map[string]tracked {
 	if scope, ok := s.scopes[def]; ok {
@@ -203,6 +255,9 @@ func (s *schemaScopes) scope(def *syntax.DefStmt) map[string]tracked {
 	s.scopes[def] = map[string]tracked{}
 	params := map[string]tracked{}
 	if isPhase(def) {
+		if id := phaseCtx(def); id != nil {
+			params[id.Name] = tracked{ctx: true}
+		}
 		if len(def.Params) >= 2 {
 			for _, p := range def.Params[1:] {
 				if id, ok := p.(*syntax.Ident); ok {
@@ -239,7 +294,7 @@ func (s *schemaScopes) localParams(def *syntax.DefStmt) map[string]tracked {
 		var agreed tracked
 		for j, lc := range calls {
 			t, ok := typeOf(localArg(lc.call, i, id.Name), s.scope(lc.caller))
-			if !ok || (j > 0 && t != agreed) {
+			if !ok || t.ctx || (j > 0 && t != agreed) {
 				agreed = tracked{}
 				break
 			}
@@ -399,7 +454,7 @@ func (c *checker) walkSchema(body []syntax.Stmt, scope map[string]tracked) []pri
 	// gives its full name and parameters.
 	checkDot := func(dot *syntax.DotExpr) (params []surface.Param, positional int, fn string, ok bool) {
 		t, known := typeOf(dot.X, scope)
-		if !known || t.prim != nil {
+		if !known || t.prim != nil || t.ctx {
 			return nil, 0, "", false
 		}
 		params, positional, fn, ok = c.attribute(t, exprName(dot.X), dot)
@@ -422,6 +477,7 @@ func (c *checker) walkSchema(body []syntax.Stmt, scope map[string]tracked) []pri
 				if params, positional, name, ok := checkDot(fn); ok {
 					c.checkArgs(name, params, positional, n.Args, fn.Name.NamePos)
 				}
+				c.checkDeferredPrimitive(fn, n, scope)
 				syntax.Walk(fn.X, visit)
 			case *syntax.Ident:
 				// A call of a primitive through an alias.
@@ -447,6 +503,29 @@ func (c *checker) walkSchema(body []syntax.Stmt, scope map[string]tracked) []pri
 		syntax.Walk(stmt, visit)
 	}
 	return uses
+}
+
+// checkDeferredPrimitive checks the arguments of call, when it is
+// ctx.defer(p, args…) for p a primitive, as those of the call p(args…) it
+// makes. dot is call's function.
+func (c *checker) checkDeferredPrimitive(dot *syntax.DotExpr, call *syntax.CallExpr, scope map[string]tracked) {
+	if t, ok := typeOf(dot.X, scope); !ok || !t.ctx || dot.Name.Name != "defer" {
+		return
+	}
+	d, ok := deferredCall(call)
+	if !ok {
+		return
+	}
+	t, ok := typeOf(d.Fn, scope)
+	if !ok || t.prim == nil {
+		return
+	}
+	pos, _ := d.Fn.Span()
+	if fn, ok := d.Fn.(*syntax.DotExpr); ok {
+		pos = fn.Name.NamePos
+	}
+	params, positional := primitiveParams(t.prim)
+	c.checkArgs(t.surface+"."+t.prim.Name, params, positional, d.Args, pos)
 }
 
 // attribute checks that dot, on name holding t, names a primitive of the

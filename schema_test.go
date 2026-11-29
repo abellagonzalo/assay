@@ -223,9 +223,6 @@ def rebinds(x):
     x = struct(anything = 1)
     return x.anything
 
-def deferred(x):
-    x.anything()
-
 def nested(x):
     return x.anything
 
@@ -254,7 +251,6 @@ def verify(ctx, api, shell):
     mixed(struct(anything = 1))
     mixed(shell)
     rebinds(api)
-    ctx.defer(deferred, api)
     f = lambda: nested(api)
     f()
     shadowed = lambda x: x
@@ -268,6 +264,70 @@ def verify(ctx, api, shell):
     called_at_top(api)
 `
 	if problems := checkSurfaceFlow(t, src); len(problems) != 0 {
+		t.Fatalf("problems = %v, want none", problems)
+	}
+}
+
+func TestLocalFunctionDeferredWithASurfaceIsChecked(t *testing.T) {
+	src := `"""Cleans up."""
+
+def delete_customer(api, id):
+    api.delet("/customers/" + id)
+
+def verify(ctx, api):
+    ctx.step("create")
+    c = api.post("/customers", json = {}).json()
+    ctx.defer(delete_customer, api, c["id"])
+`
+	wantProblem(t, checkSurfaceFlow(t, src), "unknown_primitive", flowFile, 4, 9)
+}
+
+func TestDeferredLocalFunctionsWhoseArgumentsAreNotKnownAreNotChecked(t *testing.T) {
+	src := `"""Defers local functions the check cannot follow."""
+
+def mixed(x):
+    x.anything()
+
+def in_lambda(x):
+    x.anything()
+
+def spread(x):
+    x.anything()
+
+def verify(ctx, api):
+    ctx.step("s")
+    ctx.defer(mixed, api)
+    mixed(struct(anything = lambda: None))
+    f = lambda: ctx.defer(in_lambda, api)
+    f()
+    ctx.defer(spread, *[api])
+`
+	if problems := checkSurfaceFlow(t, src); len(problems) != 0 {
+		t.Fatalf("problems = %v, want none", problems)
+	}
+}
+
+func TestDeferThroughAReboundCtxIsNotFollowed(t *testing.T) {
+	src := `"""Rebinds ctx."""
+
+def cleanup(x):
+    x.anything()
+
+def verify(ctx, api):
+    ctx.step("s")
+    ctx = struct(defer = lambda f, x: None)
+    ctx.defer(cleanup, api)
+`
+	if problems := checkSurfaceFlow(t, src); len(problems) != 0 {
+		t.Fatalf("problems = %v, want none", problems)
+	}
+}
+
+func TestDeferredPrimitiveArgumentsAreChecked(t *testing.T) {
+	wantProblem(t, checkSchema(t, "    ctx.defer(api.delete)\n"), "missing_param", flowFile, 5, 19)
+	wantProblem(t, checkSchema(t, "    ctx.defer(api.delete, \"/x\", bogus = 1)\n"), "unknown_param", flowFile, 5, 33)
+	wantProblem(t, checkSchema(t, "    d = api.delete\n    ctx.defer(d)\n"), "missing_param", flowFile, 6, 15)
+	if problems := checkSchema(t, "    ctx.defer(api.delete, \"/x\", timeout = \"5s\")\n    ctx.defer(api.delete, *[\"/x\"])\n"); len(problems) != 0 {
 		t.Fatalf("problems = %v, want none", problems)
 	}
 }
