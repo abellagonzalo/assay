@@ -1,7 +1,6 @@
 package assay_test
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -247,13 +246,9 @@ def verify(ctx, data):
     ctx.step("Check")
 `,
 	})
-	p, err := assay.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = p.Run(context.Background(), assay.RunOptions{})
-	if err == nil || !strings.Contains(err.Error(), "flow.star:3") || !strings.Contains(err.Error(), "reserved") {
-		t.Errorf("Run error = %v, want one citing flow.star:3 and saying data is reserved", err)
+	err := preflightFailure(t, root, assay.RunOptions{})
+	if !strings.Contains(err.Error(), "flow.star:3") || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("pre-flight problems = %v, want one citing flow.star:3 and saying data is reserved", err)
 	}
 }
 

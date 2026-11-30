@@ -55,6 +55,9 @@ const (
 	PollStarted  Type = "poll_started"
 	PollAttempt  Type = "poll_attempt"
 	PollFinished Type = "poll_finished"
+	// PreflightProblem records one problem pre-flight found before any
+	// flow started.
+	PreflightProblem Type = "preflight_problem"
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -81,12 +84,14 @@ const (
 // Outcome is how a run ended.
 type Outcome string
 
-// The run outcomes: every selected flow got a verdict of its own, or the
+// The run outcomes: every selected flow got a verdict of its own; the
 // run was cut short, by its timeout or an interrupt, and the flows it did
-// not reach were skipped.
+// not reach were skipped; or pre-flight found a problem that blocks the
+// run, and every flow was skipped without starting.
 const (
-	OutcomeCompleted Outcome = "completed"
-	OutcomeAborted   Outcome = "aborted"
+	OutcomeCompleted       Outcome = "completed"
+	OutcomeAborted         Outcome = "aborted"
+	OutcomePreflightFailed Outcome = "preflight_failed"
 )
 
 // Event is one entry in a run's evidence. Seq numbers events from 1 in the
@@ -225,8 +230,9 @@ const (
 	SeverityHint    Severity = "hint"
 )
 
-// ProblemData is the payload of a problem event: a coded, located issue
-// the engine found while running a flow. Code is stable; File (relative
+// ProblemData is the payload of a problem or preflight_problem event: a
+// coded, located issue the engine found while running a flow or, for
+// preflight_problem, before any flow started. Code is stable; File (relative
 // to the repo root), Line and Col locate the cause.
 type ProblemData struct {
 	Code     string   `json:"code"`
@@ -359,7 +365,7 @@ func newPayload(t Type) any {
 		return &ExpectData{}
 	case Log:
 		return &LogData{}
-	case Problem:
+	case Problem, PreflightProblem:
 		return &ProblemData{}
 	case CallStarted:
 		return &CallStartedData{}

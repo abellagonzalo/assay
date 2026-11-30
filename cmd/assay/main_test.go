@@ -288,3 +288,23 @@ def verify(ctx):
 		t.Errorf("exit code = %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
 }
+
+func TestRunByTagWithABrokenFlowFailsPreflightWithEvidence(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":       "version: 1\n",
+		".assay/flows/smoke.star":  "\"\"\"Smoke.\"\"\"\nflow(tags = [\"smoke\"])\ndef verify(ctx):\n    pass\n",
+		".assay/flows/broken.star": "\"\"\"Broken.\"\"\"\ndef verify(ctx:\n",
+	})
+
+	r := assay(t, root, "run", "--tag", "smoke")
+	if r.code != 3 || !strings.Contains(r.stderr, "syntax_error") || !strings.Contains(r.stdout, "preflight_failed") {
+		t.Fatalf("exit %d, want 3 with the syntax error and a preflight_failed run\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	if runs, _ := os.ReadDir(filepath.Join(root, ".assay", "runs")); len(runs) != 1 {
+		t.Errorf("got %d run directories, want 1", len(runs))
+	}
+
+	if r := assay(t, root, "run", "smoke"); r.code != 0 {
+		t.Errorf("run smoke: exit %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}

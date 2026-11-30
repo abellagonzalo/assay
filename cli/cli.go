@@ -22,7 +22,7 @@ const (
 	ExitOK        = 0  // every flow pass or skipped
 	ExitFail      = 1  // any flow fail; for check, any problem that blocks a run
 	ExitError     = 2  // any flow error
-	ExitPreflight = 3  // the run could not start: config or flow problems
+	ExitPreflight = 3  // pre-flight failed: config, environment, flow or reachability problems
 	ExitAborted   = 4  // the run was cut short: --timeout, SIGINT or SIGTERM
 	ExitUsage     = 64 // bad verb, flag or selection
 )
@@ -110,7 +110,9 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitPreflight
 	}
-	flows, err := p.Select(fs.Args(), tags)
+	// Problems that keep a flow's header from being read are reported by
+	// the run's pre-flight.
+	flows, _, err := p.Select(fs.Args(), tags)
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		if errors.Is(err, assay.ErrUsage) {
@@ -131,11 +133,6 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	if errors.Is(err, assay.ErrUsage) {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitUsage
-	}
-	var problems assay.Problems
-	if errors.As(err, &problems) {
-		fmt.Fprintf(stderr, "%v\nassay: the run could not start; fix the problems above (assay check lists them)\n", problems)
-		return ExitPreflight
 	}
 	if err != nil && res == nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
@@ -176,7 +173,7 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 	// path or glob only.
 	var flows []string
 	if fs.NArg() > 0 {
-		if flows, err = p.Select(fs.Args(), nil); err != nil {
+		if flows, _, err = p.Select(fs.Args(), nil); err != nil {
 			fmt.Fprintf(stderr, "assay: %v\n", err)
 			if errors.Is(err, assay.ErrUsage) {
 				return ExitUsage
@@ -235,13 +232,16 @@ type tagList []string
 func (t *tagList) String() string     { return strings.Join(*t, ",") }
 func (t *tagList) Set(v string) error { *t = append(*t, v); return nil }
 
-// live prints a line on the console as each flow finishes.
+// live prints a line on the console for each pre-flight problem and as
+// each flow finishes.
 func live(w io.Writer, e evidence.Event) {
-	if e.Type != evidence.FlowFinished {
-		return
+	switch e.Type {
+	case evidence.PreflightProblem:
+		fmt.Fprintln(w, e.Payload.(*evidence.ProblemData))
+	case evidence.FlowFinished:
+		ff := e.Payload.(*evidence.FlowFinishedData)
+		fmt.Fprintf(w, "%-7s %s (%dms)\n", ff.Verdict, e.Flow, *e.DurationMS)
 	}
-	ff := e.Payload.(*evidence.FlowFinishedData)
-	fmt.Fprintf(w, "%-7s %s (%dms)\n", ff.Verdict, e.Flow, *e.DurationMS)
 }
 
 // summarize prints the final result.
@@ -269,13 +269,19 @@ func summarize(w io.Writer, root string, res *assay.RunResult) {
 	if res.Reason != "" {
 		fmt.Fprintf(w, "run aborted: %s\n", res.Reason)
 	}
+	if res.Outcome == assay.OutcomePreflightFailed {
+		fmt.Fprintln(w, "pre-flight failed: no flow ran; fix the problems above")
+	}
 	fmt.Fprintf(w, "run %s %s against %s: %d pass, %d fail, %d error, %d skipped (%s)\n", res.RunID, res.Outcome, env,
 		counts[assay.VerdictPass], counts[assay.VerdictFail], counts[assay.VerdictError], counts[assay.VerdictSkipped], dir)
 }
 
-// exitCode gives the most severe code the run calls for: an aborted run
-// outranks any verdict.
+// exitCode gives the most severe code the run calls for: a failed
+// pre-flight outranks an aborted run, which outranks any verdict.
 func exitCode(res *assay.RunResult) int {
+	if res.Outcome == assay.OutcomePreflightFailed {
+		return ExitPreflight
+	}
 	if res.Outcome == assay.OutcomeAborted {
 		return ExitAborted
 	}

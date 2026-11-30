@@ -15,13 +15,9 @@ func TestFlowWithoutDocstringIsRejected(t *testing.T) {
     ctx.step("x")
 `,
 	})
-	p, err := assay.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = p.Run(context.Background(), assay.RunOptions{})
-	if err == nil || !strings.Contains(err.Error(), "docstring") || !strings.Contains(err.Error(), "no_doc") {
-		t.Fatalf("Run error = %v, want a clear missing-docstring error naming the flow", err)
+	err := preflightFailure(t, root, assay.RunOptions{})
+	if !strings.Contains(err.Error(), "docstring") || !strings.Contains(err.Error(), "no_doc") {
+		t.Fatalf("pre-flight problems = %v, want a clear missing-docstring problem naming the flow", err)
 	}
 }
 
@@ -45,12 +41,8 @@ def verify(ctx):
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
 			root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/f.star": src})
-			p, err := assay.Open(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := p.Run(context.Background(), assay.RunOptions{}); err == nil {
-				t.Fatal("Run succeeded, want the flow rejected")
+			if problems := preflightFailure(t, root, assay.RunOptions{}); !problems.Blocking() {
+				t.Fatalf("problems = %v, want the flow rejected", problems)
 			}
 		})
 	}
@@ -69,9 +61,12 @@ def verify(ctx):
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = p.Run(context.Background(), assay.RunOptions{})
-		if codes := problemCodes(err); codes != "dialect_recursion" {
-			t.Fatalf("Run refused with %q (%v), want dialect_recursion", codes, err)
+		res, err := p.Run(context.Background(), assay.RunOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if codes := problemCodes(res.Problems); res.Outcome != assay.OutcomePreflightFailed || codes != "dialect_recursion" {
+			t.Fatalf("Run ended %s with %q, want preflight_failed on dialect_recursion", res.Outcome, codes)
 		}
 	})
 

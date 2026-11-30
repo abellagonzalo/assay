@@ -60,19 +60,29 @@ type CheckOptions struct {
 	Env string
 }
 
-// Check checks the selected flows without touching any environment: it
-// resolves no ${…}, opens no tunnel and makes no network call. It gives
-// every problem it finds, not just the first; nothing blocks a run unless
-// Problems.Blocking. It returns an error only when it cannot check, such
-// as for a flow that does not exist.
+// Check checks the config and the selected flows without touching any
+// environment: it resolves no ${…}, opens no tunnel and makes no network
+// call. It gives every problem it finds, not just the first; nothing
+// blocks a run unless Problems.Blocking. A config that cannot be read at
+// all gives only its own problems. Check returns an error only when it
+// cannot check, such as for a flow that does not exist.
 func (p *Project) Check(ctx context.Context, opts CheckOptions) (Problems, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_, problems, err := p.checkFlows(opts.Flows, opts.Env)
+	ids, all, err := p.resolve(opts.Flows)
 	if err != nil {
 		return nil, err
 	}
+	problems := p.configProblems()
+	if p.cfgBroken {
+		return problems, nil
+	}
+	_, found, err := p.checkFlows(ids, all, opts.Env)
+	if err != nil {
+		return nil, err
+	}
+	problems = append(problems, found...)
 	if opts.Env == "" {
 		if hint, ok := p.environmentNotChecked(); ok {
 			problems = append(problems, hint)

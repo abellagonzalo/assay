@@ -22,6 +22,15 @@ type Info struct {
 
 // The problem codes.
 const (
+	// The config file.
+	ConfigSyntax       Code = "config_syntax"
+	ConfigKey          Code = "config_key"
+	ConfigVersion      Code = "config_version"
+	SurfaceType        Code = "surface_type"
+	BindingInvalid     Code = "binding_invalid"
+	BindingUndeclared  Code = "binding_undeclared"
+	DefaultEnvironment Code = "default_environment"
+
 	// Python constructs Starlark lacks.
 	PythonFString   Code = "python_fstring"
 	PythonWith      Code = "python_with"
@@ -58,6 +67,7 @@ const (
 	DataSurface       Code = "data_surface"
 	UIDPrefix         Code = "uid_prefix"
 	FlowcodeCollision Code = "flowcode_collision"
+	FlowUnreadable    Code = "flow_unreadable"
 
 	// The flow header.
 	HeaderRepeated   Code = "header_repeated"
@@ -79,13 +89,17 @@ const (
 	UnknownAttribute Code = "unknown_attribute"
 	SecretNotLiteral Code = "secret_not_literal"
 
-	// The selected environment, checked by check --env.
+	// The selected environment, checked by check --env and pre-flight.
+	NoEnvironment        Code = "no_environment"
 	UnknownEnvironment   Code = "unknown_environment"
 	UnboundSurface       Code = "unbound_surface"
 	PrimitiveUnavailable Code = "primitive_unavailable"
 
 	// The environment a run would use, which check without --env did not check.
 	EnvironmentNotChecked Code = "environment_not_checked"
+
+	// Reachability, checked by pre-flight.
+	SurfaceUnreachable Code = "surface_unreachable"
 
 	// Found while a flow runs.
 	ImplicitStep Code = "implicit_step"
@@ -100,6 +114,13 @@ const (
 
 // Registry lists every code, in the order the reference documents them.
 var Registry = []Info{
+	{ConfigSyntax, e, "the config file is missing, cannot be read or is not valid YAML"},
+	{ConfigKey, e, "a config key is unknown, or holds a value of the wrong kind"},
+	{ConfigVersion, e, "the config's version is missing or not one this engine supports"},
+	{SurfaceType, e, "a surface declares no type, or one the engine does not know"},
+	{BindingInvalid, e, "an environment's binding of a surface does not fit the surface's type, or sets its type"},
+	{BindingUndeclared, e, "an environment binds a surface that is not declared under surfaces"},
+	{DefaultEnvironment, e, "defaults.environment names no environment"},
 	{PythonFString, e, "an f-string, which Starlark lacks; format with % or .format()"},
 	{PythonWith, e, "a with statement, which Starlark lacks; register cleanup with ctx.defer"},
 	{PythonTry, e, "try/except, which Starlark lacks; pass check=False and inspect the result"},
@@ -130,6 +151,7 @@ var Registry = []Info{
 	{DataSurface, e, "a surface is named data, which is reserved for what setup returns"},
 	{UIDPrefix, e, "a literal ctx.uid prefix that is not [a-z][a-z0-9]{0,11}"},
 	{FlowcodeCollision, e, "two flows share a flowcode, so their uids would not map back to one flow"},
+	{FlowUnreadable, e, "a selected flow file cannot be read"},
 	{HeaderRepeated, e, "flow(...) is called more than once"},
 	{HeaderNested, e, "flow(...) is called inside a function instead of at top level"},
 	{HeaderArgs, e, "flow(...) has a positional or unknown argument"},
@@ -146,10 +168,12 @@ var Registry = []Info{
 	{DuplicateParam, e, "a parameter passed both positionally and by name"},
 	{UnknownAttribute, e, "an attribute names no field or method of the result object"},
 	{SecretNotLiteral, e, "ctx.secret takes a string literal, so the secrets a flow needs are known before it runs"},
-	{UnknownEnvironment, e, "the environment check --env names is not in config"},
+	{NoEnvironment, e, "the config has environments, but the run selects none"},
+	{UnknownEnvironment, e, "the selected environment is not in config"},
 	{UnboundSurface, w, "the environment does not bind a surface the flow uses, so a run there skips the flow"},
 	{PrimitiveUnavailable, e, "a primitive the flow calls cannot be used with the environment's binding, e.g. a write on a read-only one"},
 	{EnvironmentNotChecked, h, "check ran without --env while ASSAY_ENV or defaults.environment names an environment, which it did not check"},
+	{SurfaceUnreachable, e, "a surface the selected flows use could not be opened, or did not answer its reachability check"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},
 }
 

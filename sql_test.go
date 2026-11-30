@@ -287,7 +287,7 @@ def verify(ctx, db):
 	}
 }
 
-func TestExecuteOnAReadOnlyBindingIsAnAuthorError(t *testing.T) {
+func TestExecuteOnAReadOnlyBindingFailsPreflight(t *testing.T) {
 	dsn := postgresDB(t, ordersSeed)
 	root := project(t, map[string]string{
 		"config.yaml": sqlConfig(dsn, ""),
@@ -298,10 +298,10 @@ def verify(ctx, db):
 `,
 	})
 
-	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+	problems := preflightFailure(t, root, assay.RunOptions{})
 
-	if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor || !strings.Contains(v.Reason, "read_only") {
-		t.Errorf("verdict %q kind %q (%s), want an author error naming read_only", v.Verdict, v.Kind, v.Reason)
+	if problemCodes(problems) != "primitive_unavailable" || !strings.Contains(problems.Error(), "read_only") {
+		t.Errorf("problems = %v, want primitive_unavailable naming read_only", problems)
 	}
 }
 
@@ -339,7 +339,7 @@ def verify(ctx, db):
 	}
 }
 
-func TestUnreachableServerIsAnEnvironmentError(t *testing.T) {
+func TestUnreachableServerFailsPreflight(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -355,13 +355,38 @@ def verify(ctx, db):
 `,
 	})
 
-	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+	problems := preflightFailure(t, root, assay.RunOptions{})
 
-	if v.Verdict != assay.VerdictError || v.Kind != assay.KindEnvironment {
-		t.Errorf("verdict %q kind %q (%s), want an environment error", v.Verdict, v.Kind, v.Reason)
+	if problemCodes(problems) != "surface_unreachable" {
+		t.Errorf("problems = %v, want surface_unreachable", problems)
 	}
-	if strings.Contains(v.Reason, "secret-pw") {
-		t.Errorf("reason %q leaks the DSN's password", v.Reason)
+	if strings.Contains(problems.Error(), "secret-pw") {
+		t.Errorf("problems %v leak the DSN's password", problems)
+	}
+}
+
+// Reachability runs SELECT 1: a server that accepts the connection but
+// cannot serve the binding's database fails pre-flight, where a TCP
+// connect alone would pass.
+func TestReachabilityRunsAQueryNotJustAConnect(t *testing.T) {
+	u, err := url.Parse(postgresDB(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/no_such_database"
+	root := project(t, map[string]string{
+		"config.yaml": sqlConfig(u.String(), ""),
+		"flows/q.star": `"""Needs the database."""
+
+def verify(ctx, db):
+    db.query("SELECT 1")
+`,
+	})
+
+	problems := preflightFailure(t, root, assay.RunOptions{})
+
+	if problemCodes(problems) != "surface_unreachable" || !strings.Contains(problems.Error(), "no_such_database") {
+		t.Errorf("problems = %v, want surface_unreachable naming the missing database", problems)
 	}
 }
 

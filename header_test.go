@@ -9,7 +9,7 @@ import (
 )
 
 // loadError runs a project holding one flow, flows/f.star, and gives the
-// error Run refused it with.
+// problems its pre-flight failed on.
 func loadError(t *testing.T, src string) error {
 	t.Helper()
 	root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/f.star": src})
@@ -18,10 +18,13 @@ func loadError(t *testing.T, src string) error {
 		t.Fatal(err)
 	}
 	res, err := p.Run(context.Background(), assay.RunOptions{})
-	if err == nil {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != assay.OutcomePreflightFailed {
 		t.Fatalf("Run accepted the flow: %+v", res.Flows)
 	}
-	return err
+	return res.Problems
 }
 
 func TestFlowHeaderIsOptionalAndValidated(t *testing.T) {

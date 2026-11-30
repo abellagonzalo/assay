@@ -56,7 +56,7 @@ func TestSelectByIdPathAndGlob(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := p.Select(c.selectors, nil)
+			got, _, err := p.Select(c.selectors, nil)
 			if err != nil {
 				t.Fatalf("Select: %v", err)
 			}
@@ -81,7 +81,7 @@ func TestSelectByTagIsAnOr(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := p.Select(c.selectors, c.tags)
+			got, _, err := p.Select(c.selectors, c.tags)
 			if err != nil {
 				t.Fatalf("Select: %v", err)
 			}
@@ -107,7 +107,7 @@ func TestEmptySelectionIsAUsageError(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := p.Select(c.selectors, c.tags)
+			got, _, err := p.Select(c.selectors, c.tags)
 			if !errors.Is(err, assay.ErrUsage) {
 				t.Fatalf("Select(%q, %q) = %q, %v; want a usage error", c.selectors, c.tags, got, err)
 			}

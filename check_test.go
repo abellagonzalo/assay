@@ -331,9 +331,12 @@ func TestFlowcodeCollisionNamesBothFlows(t *testing.T) {
 	if problems, err := p.Check(context.Background(), assay.CheckOptions{Flows: []string{"other"}}); err != nil || len(problems) != 0 {
 		t.Errorf("Check(other) = %v, %v; want no problems", problems, err)
 	}
-	_, err = p.Run(context.Background(), assay.RunOptions{Flows: []string{"c1541"}})
-	if codes := problemCodes(err); codes != "flowcode_collision" {
-		t.Errorf("Run(c1541) refused with %q (%v), want the collision", codes, err)
+	res, err := p.Run(context.Background(), assay.RunOptions{Flows: []string{"c1541"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codes := problemCodes(res.Problems); res.Outcome != assay.OutcomePreflightFailed || codes != "flowcode_collision" {
+		t.Errorf("Run(c1541) ended %s with %q, want preflight_failed on the collision", res.Outcome, codes)
 	}
 }
 
@@ -383,12 +386,8 @@ def verify(ctx, api, sh):
 	}
 }
 
-// problemCodes gives the codes of the problems err holds, space-separated.
-func problemCodes(err error) string {
-	var problems assay.Problems
-	if !errors.As(err, &problems) {
-		return ""
-	}
+// problemCodes gives the codes of problems, space-separated.
+func problemCodes(problems assay.Problems) string {
 	var codes []string
 	for _, p := range problems {
 		codes = append(codes, p.Code)

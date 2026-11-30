@@ -368,16 +368,16 @@ def verify(ctx, api):
     api.get("/x", check = False)
 `
 
-func TestRefusedConnectionIsAnEnvironmentError(t *testing.T) {
+func TestRefusedConnectionFailsPreflight(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
 	root := project(t, map[string]string{"config.yaml": httpConfig(url, ""), "flows/call.star": pingFlow})
 
-	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+	problems := preflightFailure(t, root, assay.RunOptions{})
 
-	if v.Verdict != assay.VerdictError || v.Kind != assay.KindEnvironment || !strings.Contains(v.Reason, "refused") {
-		t.Errorf("verdict %q kind %q (%s), want error/environment naming the refused connection", v.Verdict, v.Kind, v.Reason)
+	if problemCodes(problems) != "surface_unreachable" || !strings.Contains(problems.Error(), "refused") {
+		t.Errorf("problems = %v, want surface_unreachable naming the refused connection", problems)
 	}
 }
 
@@ -445,9 +445,9 @@ func TestUnknownTLSKeyIsAConfigError(t *testing.T) {
 		"config.yaml":     httpConfig("http://localhost:1", ", tls: { verify: false }"),
 		"flows/call.star": pingFlow,
 	})
-	_, err := assay.Open(root)
-	if err == nil || !strings.Contains(err.Error(), "verify") || !strings.Contains(err.Error(), "ca_file, insecure") {
-		t.Fatalf("Open error = %v, want unknown key verify with the known keys", err)
+	err := check(t, root)
+	if !strings.Contains(problemCodes(err), "binding_invalid") || !strings.Contains(err.Error(), "verify") || !strings.Contains(err.Error(), "ca_file, insecure") {
+		t.Fatalf("problems = %v, want unknown key verify with the known keys", err)
 	}
 }
 
@@ -669,14 +669,14 @@ func TestRedirectLoopStopsAfterTenAsAnEnvironmentError(t *testing.T) {
 	}
 }
 
-func TestUnresolvableHostIsAnEnvironmentError(t *testing.T) {
+func TestUnresolvableHostFailsPreflight(t *testing.T) {
 	// .invalid never resolves (RFC 6761).
 	root := project(t, map[string]string{"config.yaml": httpConfig("http://assay-test.invalid", ""), "flows/call.star": pingFlow})
 
-	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+	problems := preflightFailure(t, root, assay.RunOptions{})
 
-	if v.Verdict != assay.VerdictError || v.Kind != assay.KindEnvironment || !strings.Contains(v.Reason, "assay-test.invalid") {
-		t.Errorf("verdict %q kind %q (%s), want error/environment naming the host", v.Verdict, v.Kind, v.Reason)
+	if problemCodes(problems) != "surface_unreachable" || !strings.Contains(problems.Error(), "assay-test.invalid") {
+		t.Errorf("problems = %v, want surface_unreachable naming the host", problems)
 	}
 }
 

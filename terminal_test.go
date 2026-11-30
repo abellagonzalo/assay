@@ -2,7 +2,6 @@ package assay_test
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -290,21 +289,15 @@ def verify(ctx, shell):
 	}
 }
 
-func TestRunWithoutAnEnvironmentIsAnError(t *testing.T) {
+func TestRunWithoutAKnownEnvironmentFailsPreflight(t *testing.T) {
 	t.Setenv(assay.EnvVar, "")
 	root := project(t, map[string]string{"config.yaml": twoEnvConfig, "flows/where.star": whereFlow})
-	p, err := assay.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	_, err = p.Run(context.Background(), assay.RunOptions{})
-	if !errors.Is(err, assay.ErrNoEnvironment) {
-		t.Errorf("Run error = %v, want ErrNoEnvironment", err)
-	}
-	_, err = p.Run(context.Background(), assay.RunOptions{Env: "nowhere"})
-	if !errors.Is(err, assay.ErrUnknownEnvironment) {
-		t.Errorf("Run error = %v, want ErrUnknownEnvironment", err)
+	for env, code := range map[string]string{"": "no_environment", "nowhere": "unknown_environment"} {
+		res := runWith(t, root, assay.RunOptions{Env: env})
+		if res.Outcome != assay.OutcomePreflightFailed || problemCodes(res.Problems) != code {
+			t.Errorf("env %q: outcome %q, problems %v; want preflight_failed with %s", env, res.Outcome, res.Problems, code)
+		}
 	}
 }
 
@@ -350,12 +343,8 @@ def verify(ctx, shel):
     pass
 `,
 	})
-	p, err := assay.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = p.Run(context.Background(), assay.RunOptions{})
-	if err == nil || !strings.Contains(err.Error(), `"shel"`) {
-		t.Fatalf("Run error = %v, want one naming the undeclared surface", err)
+	err := preflightFailure(t, root, assay.RunOptions{})
+	if !strings.Contains(err.Error(), `"shel"`) {
+		t.Fatalf("pre-flight problems = %v, want one naming the undeclared surface", err)
 	}
 }

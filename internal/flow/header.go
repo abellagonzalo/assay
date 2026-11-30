@@ -3,6 +3,8 @@ package flow
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 
+	"github.com/abellagonzalo/assay/evidence"
 	"github.com/abellagonzalo/assay/internal/problem"
 )
 
@@ -191,4 +194,31 @@ func headerBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.T
 		return nil, fmt.Errorf("%s(...) is the flow header; call it once at the top level of the file", headerName)
 	}
 	return starlark.None, nil
+}
+
+// ReadTags reads the tags the header of the flow file at path, in the repo
+// at root, declares, for selection, without checking the rest of the flow.
+// When the header cannot be read, because the file does not parse or the
+// header has a mistake, it gives the problems that say why instead. The
+// error is for a file that cannot be read.
+func ReadTags(root, path string) ([]string, []evidence.ProblemData, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	file := filepath.ToSlash(rel)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := fileOptions.Parse(file, src, 0)
+	if err != nil {
+		return nil, parseProblems(file, src, err), nil
+	}
+	c := &checker{file: file}
+	h := c.readHeader(f)
+	if c.blocking() {
+		return nil, c.problems, nil
+	}
+	return h.tags, nil, nil
 }

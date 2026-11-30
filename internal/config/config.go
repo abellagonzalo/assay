@@ -8,13 +8,19 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"go.starlark.net/syntax"
 	"gopkg.in/yaml.v3"
 
+	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/surface"
 )
 
@@ -70,25 +76,51 @@ const (
 )
 
 // Load reads and strictly validates the config file in assayDir: version is
-// required and must be known, unknown keys are errors, every surface has a
-// known type, and every binding decodes into its surface type's config.
-func Load(assayDir string, types []*surface.Type) (*Config, error) {
-	path := filepath.Join(assayDir, FileName)
-	data, err := os.ReadFile(path)
+// required and must be known, unknown keys are problems, every surface has a
+// known type, and every binding decodes into its surface type's config. It
+// gives every problem it finds, citing the file relative to the repo root.
+// The config is nil when the file cannot be read as a config at all: it is
+// missing, it is not YAML, or its version is missing or unknown. Otherwise
+// it holds everything that is valid, leaving out the surfaces and bindings
+// with problems.
+func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemData) {
+	rel := path.Join(filepath.Base(assayDir), FileName)
+	var problems []evidence.ProblemData
+	add := func(code problem.Code, line int, msg, hint string) {
+		pos := syntax.Position{}
+		if line > 0 {
+			pos = syntax.MakePosition(&rel, int32(line), 0)
+		}
+		problems = append(problems, problem.New(code, rel, pos, msg, hint))
+	}
+	data, err := os.ReadFile(filepath.Join(assayDir, FileName))
 	if err != nil {
-		return nil, fmt.Errorf("reading config: %w", err)
+		add(problem.ConfigSyntax, 0, fmt.Sprintf("reading config: %v", err), fmt.Sprintf("create %s with at least `version: %d`", rel, SupportedVersion))
+		return nil, problems
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var f file
 	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		// A type error leaves the rest of the file decoded; any other error
+		// leaves nothing to check.
+		var te *yaml.TypeError
+		if !errors.As(err, &te) {
+			add(problem.ConfigSyntax, 0, err.Error(), "fix the YAML")
+			return nil, problems
+		}
+		for _, msg := range te.Errors {
+			line, msg := yamlLine(msg)
+			add(problem.ConfigKey, line, msg, "see the engine reference for the keys config.yaml takes")
+		}
 	}
 	if f.Version == nil {
-		return nil, fmt.Errorf("%s: version is required; add `version: %d`", path, SupportedVersion)
+		add(problem.ConfigVersion, 0, "version is required", fmt.Sprintf("add `version: %d`", SupportedVersion))
+		return nil, problems
 	}
 	if *f.Version != SupportedVersion {
-		return nil, fmt.Errorf("%s: unknown config version %d; this engine supports version %d", path, *f.Version, SupportedVersion)
+		add(problem.ConfigVersion, 0, fmt.Sprintf("unknown config version %d", *f.Version), fmt.Sprintf("this engine supports version %d", SupportedVersion))
+		return nil, problems
 	}
 
 	cfg := &Config{
@@ -101,17 +133,16 @@ func Load(assayDir string, types []*surface.Type) (*Config, error) {
 	for _, t := range types {
 		byName[t.Name] = t
 	}
-	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(f.Surfaces)) {
 		decl := f.Surfaces[name]
 		typeName, _ := decl[keyType].(string)
 		t := byName[typeName]
 		switch {
 		case typeName == "":
-			errs = append(errs, fmt.Errorf("surfaces.%s: type is required; one of %s", name, typeNames(types)))
+			add(problem.SurfaceType, 0, fmt.Sprintf("surfaces.%s: type is required", name), "use one of "+typeNames(types))
 			continue
 		case t == nil:
-			errs = append(errs, fmt.Errorf("surfaces.%s: unknown surface type %q; one of %s", name, typeName, typeNames(types)))
+			add(problem.SurfaceType, 0, fmt.Sprintf("surfaces.%s: unknown surface type %q", name, typeName), "use one of "+typeNames(types))
 			continue
 		}
 		desc, _ := decl[keyDescription].(string)
@@ -119,7 +150,9 @@ func Load(assayDir string, types []*surface.Type) (*Config, error) {
 	}
 	if f.Defaults.Environment != "" {
 		if _, ok := f.Environments[f.Defaults.Environment]; !ok {
-			errs = append(errs, fmt.Errorf("defaults.environment: %q is not an environment", f.Defaults.Environment))
+			cfg.DefaultEnvironment = ""
+			add(problem.DefaultEnvironment, 0, fmt.Sprintf("defaults.environment: %q is not an environment", f.Defaults.Environment),
+				"name one of the environments under environments:, or remove it")
 		}
 	}
 	for _, env := range slices.Sorted(maps.Keys(f.Environments)) {
@@ -129,23 +162,33 @@ func Load(assayDir string, types []*surface.Type) (*Config, error) {
 			s, ok := cfg.Surfaces[name]
 			if !ok {
 				if _, declared := f.Surfaces[name]; !declared {
-					errs = append(errs, fmt.Errorf("%s: no surface %q is declared under surfaces", where, name))
+					add(problem.BindingUndeclared, 0, fmt.Sprintf("%s: no surface %q is declared under surfaces", where, name),
+						"declare it under surfaces:, or remove the binding")
 				}
 				continue
 			}
 			b, err := bind(s, f.Surfaces[name], f.Environments[env][name])
 			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", where, err))
+				add(problem.BindingInvalid, 0, fmt.Sprintf("%s: %s", where, strings.ReplaceAll(err.Error(), "\n", "; ")),
+					fmt.Sprintf("fix the binding; a %s surface takes the keys its type declares", s.Type.Name))
 				continue
 			}
 			cfg.Environments[env][name] = b
 		}
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return cfg, nil
+	return cfg, problems
 }
+
+// yamlLine splits the "line N: " prefix off a YAML error message.
+func yamlLine(msg string) (int, string) {
+	if m := yamlLinePattern.FindStringSubmatch(msg); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return n, m[2]
+	}
+	return 0, msg
+}
+
+var yamlLinePattern = regexp.MustCompile(`^line (\d+): (.*)$`)
 
 // bind merges a surface's declaration with one environment's binding and
 // decodes the result.

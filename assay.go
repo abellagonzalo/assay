@@ -40,8 +40,9 @@ type Outcome = evidence.Outcome
 
 // The run outcomes.
 const (
-	OutcomeCompleted = evidence.OutcomeCompleted
-	OutcomeAborted   = evidence.OutcomeAborted
+	OutcomeCompleted       = evidence.OutcomeCompleted
+	OutcomeAborted         = evidence.OutcomeAborted
+	OutcomePreflightFailed = evidence.OutcomePreflightFailed
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -67,14 +68,6 @@ const (
 // EnvVar names the environment variable that selects the environment when
 // RunOptions.Env is empty.
 const EnvVar = "ASSAY_ENV"
-
-// ErrNoEnvironment is returned by Run when no environment is selected: not
-// by RunOptions.Env, ASSAY_ENV or defaults.environment.
-var ErrNoEnvironment = errors.New("no environment selected")
-
-// ErrUnknownEnvironment is returned by Run when the selected environment is
-// not in the config.
-var ErrUnknownEnvironment = errors.New("unknown environment")
 
 // builtinTypes are the surface types every project has.
 var builtinTypes = []*surface.Type{&terminal.Type, &http.Type, &sql.Type}
@@ -117,10 +110,15 @@ type Project struct {
 	root string // the directory that holds .assay/
 	dir  string // .assay/ itself
 	cfg  *config.Config
+	// cfgProblems are the problems in the config file; cfgBroken says the
+	// file could not be read as a config at all, and cfg is empty.
+	cfgProblems Problems
+	cfgBroken   bool
 }
 
 // Open finds the .assay/ directory in dir or its nearest ancestor that has
-// one, as git does, and loads its config.
+// one, as git does, and loads its config. A config with problems still
+// opens: Check and the pre-flight of every Run report them.
 func Open(dir string) (*Project, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -128,11 +126,12 @@ func Open(dir string) (*Project, error) {
 	}
 	for d := abs; ; d = filepath.Dir(d) {
 		if info, err := os.Stat(filepath.Join(d, DirName)); err == nil && info.IsDir() {
-			cfg, err := config.Load(filepath.Join(d, DirName), builtinTypes)
-			if err != nil {
-				return nil, err
+			cfg, problems := config.Load(filepath.Join(d, DirName), builtinTypes)
+			p := &Project{root: d, dir: filepath.Join(d, DirName), cfg: cfg, cfgProblems: problems}
+			if cfg == nil {
+				p.cfg, p.cfgBroken = &config.Config{}, true
 			}
-			return &Project{root: d, dir: filepath.Join(d, DirName), cfg: cfg}, nil
+			return p, nil
 		}
 		if filepath.Dir(d) == d {
 			return nil, fmt.Errorf("%w in %s or any parent directory", ErrNoProject, abs)
@@ -148,14 +147,16 @@ func (p *Project) Root() string { return p.root }
 // directory under .assay/flows/ (relative to the working directory), or a
 // glob over ids where * matches within one path segment and ** any number
 // of them ("checkout/*", "**"). No selectors means every flow. Tags, if
-// given, keep only the flows tagged with any of them. Select returns a
-// usage error if a selector matches no flow, or nothing is left; a project
-// without flows selects nothing without error when given no selectors or
-// tags.
-func (p *Project) Select(selectors, tags []string) ([]string, error) {
+// given, keep only the flows tagged with any of them. A flow whose header
+// cannot be read cannot be ruled out, so tags keep it too, and Select
+// gives the problems that keep its header from being read; a run reports
+// them in pre-flight. Select returns a usage error if a selector matches
+// no flow, or nothing is left; a project without flows selects nothing
+// without error when given no selectors or tags.
+func (p *Project) Select(selectors, tags []string) ([]string, Problems, error) {
 	all, err := p.flowIDs()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ids := all
 	if len(selectors) > 0 {
@@ -163,7 +164,7 @@ func (p *Project) Select(selectors, tags []string) ([]string, error) {
 		for _, sel := range selectors {
 			matched, err := p.match(sel, all)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for _, id := range matched {
 				picked[id] = true
@@ -171,22 +172,25 @@ func (p *Project) Select(selectors, tags []string) ([]string, error) {
 		}
 		ids = slices.Sorted(maps.Keys(picked))
 	}
+	var problems Problems
 	if len(tags) > 0 {
-		flows, err := p.load(ids)
-		if err != nil {
-			return nil, err
-		}
+		candidates := ids
 		ids = nil
-		for _, f := range flows {
-			if slices.ContainsFunc(f.Tags, func(t string) bool { return slices.Contains(tags, t) }) {
-				ids = append(ids, f.ID)
+		for _, id := range candidates {
+			flowTags, found, err := flow.ReadTags(p.root, p.flowPath(id))
+			if err != nil {
+				return nil, nil, err
 			}
+			if found != nil || slices.ContainsFunc(flowTags, func(t string) bool { return slices.Contains(tags, t) }) {
+				ids = append(ids, id)
+			}
+			problems = append(problems, found...)
 		}
 		if len(ids) == 0 {
-			return nil, fmt.Errorf("%w the selection with tag %s", ErrEmptySelection, strings.Join(tags, " or "))
+			return nil, nil, fmt.Errorf("%w the selection with tag %s", ErrEmptySelection, strings.Join(tags, " or "))
 		}
 	}
-	return ids, nil
+	return ids, problems, nil
 }
 
 // match gives the flows among all that one selector picks.
@@ -296,6 +300,9 @@ type RunResult struct {
 	Findings []Finding
 	// RunDir is the run directory holding the evidence.
 	RunDir string
+	// Problems are what pre-flight found, also those that do not block
+	// the run. When any blocks it, Outcome is preflight_failed.
+	Problems Problems
 }
 
 // FlowVerdict is one flow's verdict. Reason explains any verdict but pass,
@@ -321,22 +328,21 @@ type Finding struct {
 }
 
 // Run runs the selected flows sequentially, each in isolation, against the
-// selected environment, and records the run's evidence. A flow that uses a
-// surface the environment does not bind is skipped. Run returns an error,
-// and runs nothing, if a flow does not exist or cannot be loaded, if no
-// known environment is selected, or if opts.RunID is invalid or already
-// recorded.
+// selected environment, and records the run's evidence. Before any flow
+// starts, pre-flight checks the config, the environment, the flows and
+// the reachability of the surfaces they use, and records every problem it
+// finds as a preflight_problem event; if any blocks the run, no flow runs:
+// the run ends preflight_failed with every flow skipped. A flow that uses
+// a surface the environment does not bind is skipped. Run returns an
+// error, and records nothing, only for a usage error: a flow that does not
+// exist, or an invalid or already recorded opts.RunID.
 func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	if opts.RunID != "" {
 		if err := p.checkReplay(opts.RunID); err != nil {
 			return nil, err
 		}
 	}
-	flows, err := p.load(opts.Flows)
-	if err != nil {
-		return nil, err
-	}
-	env, err := p.environment(opts.Env)
+	ids, all, err := p.resolve(opts.Flows)
 	if err != nil {
 		return nil, err
 	}
@@ -355,22 +361,29 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		ctx, cancel = context.WithTimeoutCause(ctx, opts.Timeout, &flow.Timeout{Scope: flow.ScopeRun, Limit: opts.Timeout})
 		defer cancel()
 	}
-	ids := make([]string, len(flows))
-	for i, f := range flows {
-		ids[i] = f.ID
-	}
+	env, envProblem := p.environment(opts.Env)
 	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{Schema: evidence.SchemaVersion, RunID: runID, Env: env, Flows: ids})
 
-	opened := p.openSurfaces(ctx, env, flows)
-	defer opened.close()
+	pf := p.preflight(ctx, env, envProblem, ids, all)
+	defer pf.close()
+	for _, pr := range pf.problems {
+		rec.Emit(evidence.PreflightProblem, &pr)
+	}
 
-	res := &RunResult{RunID: runID, Env: env, Outcome: OutcomeCompleted, RunDir: runDir}
-	// A run cut short while its surfaces were opening runs no flow: their
-	// failure to open says nothing about the environment.
+	res := &RunResult{RunID: runID, Env: env, Outcome: OutcomeCompleted, RunDir: runDir, Problems: pf.problems}
+	if pf.problems.Blocking() {
+		res.Outcome = OutcomePreflightFailed
+		for _, id := range ids {
+			res.Flows = append(res.Flows, FlowVerdict{ID: id, Verdict: VerdictSkipped, Reason: preflightReason})
+		}
+		return p.finish(rec, runStart, res)
+	}
+	// A run cut short during pre-flight runs no flow: what pre-flight
+	// could not finish says nothing about the environment.
 	if ctx.Err() != nil {
 		res.Outcome, res.Reason = OutcomeAborted, flow.StopReason(ctx)
 	}
-	for _, f := range flows {
+	for _, f := range pf.flows {
 		rec.Flow = f.ID
 		flowStart := time.Now()
 		seed := flow.Seed(runID, f.ID)
@@ -378,8 +391,8 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		v := FlowVerdict{ID: f.ID}
 		if res.Outcome == OutcomeAborted {
 			v.Verdict, v.Reason = VerdictSkipped, "run aborted: "+res.Reason
-		} else if surfaces, blocked := opened.forFlow(f, env); blocked != nil {
-			v = *blocked
+		} else if surfaces, skipped := pf.forFlow(f, env); skipped != nil {
+			v = *skipped
 		} else {
 			limit := f.Timeout
 			if limit == 0 {
@@ -406,7 +419,14 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 			res.Outcome, res.Reason = OutcomeAborted, flow.StopReason(ctx)
 		}
 	}
+	return p.finish(rec, runStart, res)
+}
 
+// preflightReason is the reason of every flow a failed pre-flight skips.
+const preflightReason = "preflight"
+
+// finish records how the run ended and closes its evidence.
+func (p *Project) finish(rec *record.Recorder, runStart time.Time, res *RunResult) (*RunResult, error) {
 	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome, Reason: res.Reason})
 	rec.Sync()
 	if err := rec.Close(); err != nil {
@@ -429,135 +449,69 @@ func (p *Project) fallbackEnvironment() (env, source string) {
 }
 
 // environment picks the run's environment: opt, then ASSAY_ENV, then
-// defaults.environment. A config without environments needs none.
-func (p *Project) environment(opt string) (string, error) {
+// defaults.environment. A config without environments needs none. When
+// no known environment is picked, it gives the problem instead, and the
+// environment is empty.
+func (p *Project) environment(opt string) (string, *Problem) {
 	env := opt
 	if env == "" {
 		env, _ = p.fallbackEnvironment()
 	}
+	known := strings.Join(slices.Sorted(maps.Keys(p.cfg.Environments)), ", ")
 	if env == "" {
 		if len(p.cfg.Environments) == 0 {
 			return "", nil
 		}
-		return "", fmt.Errorf("%w: pass --env, set %s or set defaults.environment; environments are %s",
-			ErrNoEnvironment, EnvVar, strings.Join(slices.Sorted(maps.Keys(p.cfg.Environments)), ", "))
+		pr := problem.New(problem.NoEnvironment, p.configFile(), syntax.Position{},
+			"no environment is selected", fmt.Sprintf("pass --env, set %s or set defaults.environment; environments are %s", EnvVar, known))
+		return "", &pr
 	}
 	if _, ok := p.cfg.Environments[env]; !ok {
-		return "", fmt.Errorf("%w %q; environments are %s",
-			ErrUnknownEnvironment, env, strings.Join(slices.Sorted(maps.Keys(p.cfg.Environments)), ", "))
+		hint := "add it under environments: in .assay/config.yaml; no environment is configured yet"
+		if known != "" {
+			hint = "environments are " + known
+		}
+		pr := problem.New(problem.UnknownEnvironment, p.configFile(), syntax.Position{},
+			fmt.Sprintf("there is no environment %q", env), hint)
+		return "", &pr
 	}
 	return env, nil
 }
 
-// openedSurfaces are the surfaces opened for a run, and why any could not
-// be opened.
-type openedSurfaces struct {
-	surfaces map[string]*flow.Surface
-	failed   map[string]string
-}
-
-// openSurfaces opens, for the run, every surface the flows use that env
-// binds.
-func (p *Project) openSurfaces(ctx context.Context, env string, flows []*flow.Flow) *openedSurfaces {
-	o := &openedSurfaces{surfaces: map[string]*flow.Surface{}, failed: map[string]string{}}
-	bindings := p.cfg.Environments[env]
-	for _, f := range flows {
-		for _, name := range f.Surfaces {
-			b, bound := bindings[name]
-			if !bound || o.surfaces[name] != nil || o.failed[name] != "" {
-				continue
-			}
-			t := b.Surface.Type
-			inst, err := t.Open(ctx, surface.Binding{Surface: name, Root: p.root, Config: b.Config})
-			if err == nil {
-				if err = inst.Ping(ctx); err != nil {
-					_ = inst.Close()
-				}
-			}
-			if err != nil {
-				o.failed[name] = fmt.Sprintf("surface %q (%s) could not be opened: %v", name, t.Name, err)
-				continue
-			}
-			o.surfaces[name] = &flow.Surface{Name: name, Type: t, Config: b.Config, Instance: inst, Timeout: b.Timeout}
-		}
-	}
-	return o
-}
-
-// forFlow gives the surfaces f uses or, when it cannot run, its verdict:
-// skipped for an unbound surface, error for one that could not be opened.
-func (o *openedSurfaces) forFlow(f *flow.Flow, env string) (map[string]*flow.Surface, *FlowVerdict) {
-	out := map[string]*flow.Surface{}
-	for _, name := range f.Surfaces {
-		if reason := o.failed[name]; reason != "" {
-			return nil, &FlowVerdict{ID: f.ID, Verdict: VerdictError, Reason: reason, Kind: KindEnvironment}
-		}
-		s := o.surfaces[name]
-		if s == nil {
-			reason := fmt.Sprintf("surface %q is not bound in environment %q", name, env)
-			if env == "" {
-				reason = fmt.Sprintf("surface %q is not bound: no environment is configured", name)
-			}
-			return nil, &FlowVerdict{ID: f.ID, Verdict: VerdictSkipped, Reason: reason}
-		}
-		out[name] = s
-	}
-	return out, nil
-}
-
-func (o *openedSurfaces) close() {
-	for _, s := range o.surfaces {
-		_ = s.Instance.Close()
-	}
-}
-
-// load finds the selected flows and loads them all, checking each
-// statically. It returns Problems, as the error, when any problem blocks a
-// run.
-func (p *Project) load(selected []string) ([]*flow.Flow, error) {
-	flows, problems, err := p.checkFlows(selected, "")
-	if err != nil {
-		return nil, err
-	}
-	if problems.Blocking() {
-		return nil, problems
-	}
-	return flows, nil
-}
-
-// checkFlows loads the selected flows, or every flow when none is
-// selected, and gives every problem the static check finds in them,
-// checking them against env too when it is set. Only flows without
-// blocking problems are returned.
-func (p *Project) checkFlows(selected []string, env string) ([]*flow.Flow, Problems, error) {
-	all, err := p.flowIDs()
+// resolve gives the ids of the selected flows, without repeats, or of
+// every flow when none is selected, and the ids of every flow. A selected
+// flow that does not exist is a usage error.
+func (p *Project) resolve(selected []string) (ids, all []string, err error) {
+	all, err = p.flowIDs()
 	if err != nil {
 		return nil, nil, err
 	}
-	ids := all
-	if len(selected) > 0 {
-		known := make(map[string]bool, len(all))
-		for _, id := range all {
-			known[id] = true
+	if len(selected) == 0 {
+		return all, all, nil
+	}
+	known := make(map[string]bool, len(all))
+	for _, id := range all {
+		known[id] = true
+	}
+	seen := map[string]bool{}
+	for _, id := range selected {
+		if !known[id] {
+			return nil, nil, fmt.Errorf("%w: %s", ErrUnknownFlow, id)
 		}
-		ids = nil
-		seen := map[string]bool{}
-		for _, id := range selected {
-			if !known[id] {
-				return nil, nil, fmt.Errorf("%w: %s", ErrUnknownFlow, id)
-			}
-			if !seen[id] {
-				seen[id] = true
-				ids = append(ids, id)
-			}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
 		}
 	}
+	return ids, all, nil
+}
+
+// checkFlows loads the flows ids, among all the project's flows, and
+// gives every problem the static check finds in them, checking them
+// against env too when it is set. Only flows without blocking problems
+// are returned.
+func (p *Project) checkFlows(ids, all []string, env string) ([]*flow.Flow, Problems, error) {
 	var problems Problems
-	if _, ok := p.cfg.Surfaces[dataSurface]; ok {
-		problems = append(problems, problem.New(problem.DataSurface, p.configFile(), syntax.Position{},
-			fmt.Sprintf("a surface is named %q, but verify's data parameter is reserved for what setup returns", dataSurface),
-			"rename the surface under surfaces: and in every environment"))
-	}
 	surfaces := flow.Surfaces{Type: func(name string) *surface.Type {
 		s, ok := p.cfg.Surfaces[name]
 		if !ok || name == dataSurface {
@@ -596,6 +550,18 @@ func (p *Project) checkFlows(selected []string, env string) ([]*flow.Flow, Probl
 	}
 	problems = append(problems, p.flowcodeCollisions(all, ids)...)
 	return flows, problems, nil
+}
+
+// configProblems gives the problems in the config file, including a
+// surface with the reserved name.
+func (p *Project) configProblems() Problems {
+	problems := slices.Clone(p.cfgProblems)
+	if _, ok := p.cfg.Surfaces[dataSurface]; ok {
+		problems = append(problems, problem.New(problem.DataSurface, p.configFile(), syntax.Position{},
+			fmt.Sprintf("a surface is named %q, but verify's data parameter is reserved for what setup returns", dataSurface),
+			"rename the surface under surfaces: and in every environment"))
+	}
+	return problems
 }
 
 // dataSurface is the reserved name no surface may have.
