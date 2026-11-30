@@ -14,8 +14,10 @@ import (
 
 // decode fills a new value of zero's struct type from fields, by the
 // fields' `assay` tags: unknown keys are errors, required fields must be
-// present, and `default` tags fill the rest.
-func decode(zero any, fields map[string]any) (any, error) {
+// present, and `default` tags fill the rest. A partial decode does not
+// require the required fields: it checks what a surface declaration holds
+// before any environment completes it.
+func decode(zero any, fields map[string]any, partial bool) (any, error) {
 	t := reflect.TypeOf(zero)
 	if t == nil {
 		if len(fields) > 0 {
@@ -23,7 +25,7 @@ func decode(zero any, fields map[string]any) (any, error) {
 		}
 		return nil, nil
 	}
-	v, err := decodeStruct(t, fields, ", "+keyTimeout)
+	v, err := decodeStruct(t, fields, ", "+keyTimeout, partial)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +34,7 @@ func decode(zero any, fields map[string]any) (any, error) {
 
 // decodeStruct fills a new value of struct type t from fields. engineKeys
 // lists, for the error message, keys valid here besides t's own.
-func decodeStruct(t reflect.Type, fields map[string]any, engineKeys string) (reflect.Value, error) {
+func decodeStruct(t reflect.Type, fields map[string]any, engineKeys string, partial bool) (reflect.Value, error) {
 	v := reflect.New(t).Elem()
 	known := map[string]bool{}
 	var errs []error
@@ -59,12 +61,12 @@ func decodeStruct(t reflect.Type, fields map[string]any, engineKeys string) (ref
 			raw, present = map[string]any{}, true
 		}
 		if !present {
-			if slices.Contains(strings.Split(opts, ","), "required") {
+			if !partial && slices.Contains(strings.Split(opts, ","), "required") {
 				errs = append(errs, fmt.Errorf("%s is required", key))
 			}
 			continue
 		}
-		if err := set(v.Field(i), raw); err != nil {
+		if err := set(v.Field(i), raw, partial); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", key, err))
 		}
 	}
@@ -84,7 +86,7 @@ func decodeStruct(t reflect.Type, fields map[string]any, engineKeys string) (ref
 var durationType = reflect.TypeOf(time.Duration(0))
 
 // set assigns a YAML value to a config struct field.
-func set(f reflect.Value, raw any) error {
+func set(f reflect.Value, raw any, partial bool) error {
 	if f.Type() == durationType {
 		d, err := duration(raw)
 		if err != nil {
@@ -154,7 +156,7 @@ func set(f reflect.Value, raw any) error {
 		if !ok {
 			return fmt.Errorf("want a mapping, got %v", raw)
 		}
-		v, err := decodeStruct(f.Type(), m, "")
+		v, err := decodeStruct(f.Type(), m, "", partial)
 		if err != nil {
 			return err
 		}

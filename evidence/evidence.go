@@ -110,12 +110,17 @@ type Event struct {
 	Payload    any
 }
 
-// RunStartedData is the payload of a run_started event.
+// RunStartedData is the payload of a run_started event. ConfigFiles are
+// the config files that contributed to the run, relative to the repo
+// root, and Config is the effective config they make once merged; both
+// are empty when the config could not be read at all.
 type RunStartedData struct {
-	Schema int      `json:"schema"`
-	RunID  string   `json:"run_id"`
-	Env    string   `json:"env,omitempty"`
-	Flows  []string `json:"flows"`
+	Schema      int            `json:"schema"`
+	RunID       string         `json:"run_id"`
+	Env         string         `json:"env,omitempty"`
+	Flows       []string       `json:"flows"`
+	ConfigFiles []string       `json:"config_files,omitempty"`
+	Config      map[string]any `json:"config,omitempty"`
 }
 
 // RunFinishedData is the payload of a run_finished event. Reason says why

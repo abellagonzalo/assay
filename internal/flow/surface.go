@@ -14,8 +14,8 @@ import (
 	"github.com/abellagonzalo/assay/surface"
 )
 
-// DefaultCallTimeout is a call's timeout when neither the call nor its
-// binding sets one.
+// DefaultCallTimeout is a call's timeout when neither the call, its
+// binding nor defaults.timeouts.call sets one.
 const DefaultCallTimeout = 30 * time.Second
 
 // Surface is an opened surface a flow's phases can receive.
@@ -24,7 +24,8 @@ type Surface struct {
 	Type     *surface.Type
 	Config   any
 	Instance surface.Instance
-	// Timeout is the binding's call timeout, or 0 for DefaultCallTimeout.
+	// Timeout is the binding's call timeout, or defaults.timeouts.call, or
+	// 0 for DefaultCallTimeout.
 	Timeout time.Duration
 }
 

@@ -47,8 +47,8 @@ selectors pick flows by id (checkout/pay), by path (.assay/flows/checkout/),
 or by glob over ids (checkout/*, **); none picks every flow. --tag, repeatable,
 keeps the flows with any of the given tags.
 
---flow-timeout bounds each flow (default 10m); a flow's own flow(timeout=)
-header overrides it. --timeout bounds the whole run, which then ends aborted.
+--flow-timeout bounds each flow (default: defaults.timeouts.flow, then 10m);
+a flow's own flow(timeout=) header overrides it. --timeout bounds the whole run, which then ends aborted.
 The first SIGINT, or a SIGTERM, ends the current flow as interrupted, runs its
 cleanups and skips the rest; a second SIGINT kills assay at once.
 `
@@ -84,7 +84,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	var tags tagList
 	fs.Var(&tags, "tag", "run only flows with this tag; repeat to run flows with any of several")
 	timeout := fs.Duration("timeout", 0, "bound the whole run; when it fires the run ends aborted (default: none)")
-	flowTimeout := fs.Duration("flow-timeout", 0, "bound each flow whose header sets no timeout (default: 10m)")
+	flowTimeout := fs.Duration("flow-timeout", 0, "bound each flow whose header sets no timeout (default: defaults.timeouts.flow, then 10m)")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [selector...]\n")
 		fs.PrintDefaults()

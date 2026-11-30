@@ -27,6 +27,7 @@ const (
 	ConfigKey          Code = "config_key"
 	ConfigVersion      Code = "config_version"
 	SurfaceType        Code = "surface_type"
+	SurfaceInvalid     Code = "surface_invalid"
 	BindingInvalid     Code = "binding_invalid"
 	BindingUndeclared  Code = "binding_undeclared"
 	DefaultEnvironment Code = "default_environment"
@@ -117,7 +118,8 @@ var Registry = []Info{
 	{ConfigSyntax, e, "the config file is missing, cannot be read or is not valid YAML"},
 	{ConfigKey, e, "a config key is unknown, or holds a value of the wrong kind"},
 	{ConfigVersion, e, "the config's version is missing or not one this engine supports"},
-	{SurfaceType, e, "a surface declares no type, or one the engine does not know"},
+	{SurfaceType, e, "a surface declares no type or one the engine does not know, or the local config file changes its type"},
+	{SurfaceInvalid, e, "a surface's declaration holds a key its type does not take, or a value of the wrong kind"},
 	{BindingInvalid, e, "an environment's binding of a surface does not fit the surface's type, or sets its type"},
 	{BindingUndeclared, e, "an environment binds a surface that is not declared under surfaces"},
 	{DefaultEnvironment, e, "defaults.environment names no environment"},

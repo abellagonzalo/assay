@@ -276,14 +276,15 @@ type RunOptions struct {
 	// to Run does the same, with reason "interrupted".
 	Timeout time.Duration
 	// FlowTimeout bounds each flow whose header sets no timeout. Zero or
-	// less means DefaultFlowTimeout. A flow's header timeout overrides it.
+	// less means defaults.timeouts.flow from the config, then
+	// DefaultFlowTimeout. A flow's header timeout overrides it.
 	FlowTimeout time.Duration
 	// OnEvent, if set, observes each event right after it is recorded.
 	OnEvent func(evidence.Event)
 }
 
-// DefaultFlowTimeout bounds a flow when neither its header nor
-// RunOptions.FlowTimeout does.
+// DefaultFlowTimeout bounds a flow when neither its header,
+// RunOptions.FlowTimeout nor defaults.timeouts.flow does.
 const DefaultFlowTimeout = 10 * time.Minute
 
 // RunResult is what a run produced.
@@ -362,7 +363,8 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		defer cancel()
 	}
 	env, envProblem := p.environment(opts.Env)
-	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{Schema: evidence.SchemaVersion, RunID: runID, Env: env, Flows: ids})
+	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{Schema: evidence.SchemaVersion, RunID: runID, Env: env, Flows: ids,
+		ConfigFiles: p.cfg.Files, Config: p.cfg.Effective})
 
 	pf := p.preflight(ctx, env, envProblem, ids, all)
 	defer pf.close()
@@ -397,6 +399,9 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 			limit := f.Timeout
 			if limit == 0 {
 				limit = opts.FlowTimeout
+			}
+			if limit <= 0 {
+				limit = p.cfg.FlowTimeout
 			}
 			if limit <= 0 {
 				limit = DefaultFlowTimeout
