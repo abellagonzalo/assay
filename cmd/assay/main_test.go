@@ -308,3 +308,25 @@ func TestRunByTagWithABrokenFlowFailsPreflightWithEvidence(t *testing.T) {
 		t.Errorf("run smoke: exit %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
 }
+
+func TestRunOutPlacesTheRunAndRefusesToOverwrite(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":   "version: 1\n",
+		".assay/flows/ok.star": passing,
+	})
+
+	r := assay(t, root, "run", "--out", "artifacts/run")
+	if r.code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(root, "artifacts", "run", "events.jsonl")); err != nil {
+		t.Errorf("no evidence where --out points: %v", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(root, ".assay", "runs")); len(entries) > 0 {
+		t.Errorf(".assay/runs holds %d runs, want none with --out", len(entries))
+	}
+
+	if r := assay(t, root, "run", "--out", "artifacts/run"); r.code != 64 || !strings.Contains(r.stderr, "not empty") {
+		t.Errorf("--out to a recorded run: exit %d, stderr %q; want 64 saying it is not empty", r.code, r.stderr)
+	}
+}

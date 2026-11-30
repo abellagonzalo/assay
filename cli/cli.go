@@ -38,10 +38,11 @@ commands:
                   Unlike run, check never falls back to $ASSAY_ENV or
                   defaults.environment; it hints at the one it did not check
   run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
-      [--flow-timeout <d>] [selector...]
+      [--flow-timeout <d>] [--out <dir>] [selector...]
                   run flows against an environment (default: $ASSAY_ENV, then
-                  defaults.environment) and record their evidence; --run-id
-                  replays an earlier run's identity
+                  defaults.environment) and record their evidence in
+                  .assay/runs/<run_id>, or in --out, which must not exist or
+                  be empty; --run-id replays an earlier run's identity
 
 selectors pick flows by id (checkout/pay), by path (.assay/flows/checkout/),
 or by glob over ids (checkout/*, **); none picks every flow. --tag, repeatable,
@@ -85,8 +86,9 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&tags, "tag", "run only flows with this tag; repeat to run flows with any of several")
 	timeout := fs.Duration("timeout", 0, "bound the whole run; when it fires the run ends aborted (default: none)")
 	flowTimeout := fs.Duration("flow-timeout", 0, "bound each flow whose header sets no timeout (default: defaults.timeouts.flow, then 10m)")
+	out := fs.String("out", "", "record the run in this directory, which must not exist or be empty (default: .assay/runs/<run_id>)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [selector...]\n")
+		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [--out <dir>] [selector...]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -129,6 +131,8 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		Timeout:     *timeout,
 		FlowTimeout: *flowTimeout,
 		OnEvent:     func(e evidence.Event) { live(stderr, e) },
+		Args:        append([]string{"run"}, args...),
+		Out:         *out,
 	})
 	if errors.Is(err, assay.ErrUsage) {
 		fmt.Fprintf(stderr, "assay: %v\n", err)

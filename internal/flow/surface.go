@@ -144,6 +144,11 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 			result = nil
 		}
 	}
+	if err == nil && resultSize(result) > Backstop {
+		result, err = nil, overBackstop(name)
+	} else if serr := (*surface.Error)(nil); errors.As(err, &serr) && serr.Class == surface.ClassProtocol && resultSize(serr.Result) > Backstop {
+		err = overBackstop(name)
+	}
 	// Only the call's own timeout firing is a call-scope timeout; the flow's
 	// context ending is not, and is recorded as why it ended.
 	stopped := st.ctx.Err() != nil
@@ -180,6 +185,41 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, StopReason(st.ctx))}
 	}
 	return classifyCall(where, name, err, check)
+}
+
+// Backstop is the most a call's result may hold, summed over its text
+// and bytes, whatever caps its surface type has of its own. A result over
+// it is an error, never truncated.
+const Backstop = 32 << 20
+
+func overBackstop(name string) error {
+	return surface.CapExceeded(fmt.Sprintf("%s: the result is over the engine's %d MiB backstop", name, Backstop>>20),
+		"narrow what the call returns, e.g. select fewer rows or ask for less output")
+}
+
+// resultSize sums the lengths of the text and bytes in a result.
+func resultSize(v any) int {
+	switch v := v.(type) {
+	case string:
+		return len(v)
+	case []byte:
+		return len(v)
+	case surface.Value:
+		return resultSize(v.Fields)
+	case map[string]any:
+		n := 0
+		for k, x := range v {
+			n += len(k) + resultSize(x)
+		}
+		return n
+	case []any:
+		n := 0
+		for _, x := range v {
+			n += resultSize(x)
+		}
+		return n
+	}
+	return 0
 }
 
 // classifyCall maps a failed call's error to what the flow sees: the result,

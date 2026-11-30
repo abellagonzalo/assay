@@ -6,13 +6,18 @@ package evidence
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/abellagonzalo/assay/internal/payload"
 )
 
 // SchemaVersion is the version of the event format this package reads and
@@ -113,17 +118,50 @@ type Event struct {
 	Payload    any
 }
 
-// RunStartedData is the payload of a run_started event. ConfigFiles are
+// RunStartedData is the payload of a run_started event: what it takes to
+// reproduce the run. EngineVersion is the version of the assay module the
+// binary was built with. Git is the commit the repo was at, if it is a git
+// repo. Seed is what every flow's ctx.random seed derives from, with the
+// flow's id: the run id, so that a replay makes the same choices. Args are
+// the command-line arguments the run was started with. ConfigFiles are
 // the config files that contributed to the run, relative to the repo
 // root, and Config is the effective config they make once merged; both
-// are empty when the config could not be read at all.
+// are empty when the config could not be read at all. SurfaceTypes are
+// the surface types the binary registers, and Sources each file the run
+// loads (for now, its flows) with its sha256.
 type RunStartedData struct {
-	Schema      int            `json:"schema"`
-	RunID       string         `json:"run_id"`
-	Env         string         `json:"env,omitempty"`
-	Flows       []string       `json:"flows"`
-	ConfigFiles []string       `json:"config_files,omitempty"`
-	Config      map[string]any `json:"config,omitempty"`
+	Schema        int            `json:"schema"`
+	EngineVersion string         `json:"engine_version"`
+	Git           *Git           `json:"git,omitempty"`
+	RunID         string         `json:"run_id"`
+	Env           string         `json:"env,omitempty"`
+	Seed          string         `json:"seed"`
+	Args          []string       `json:"args,omitempty"`
+	Flows         []string       `json:"flows"`
+	ConfigFiles   []string       `json:"config_files,omitempty"`
+	Config        map[string]any `json:"config,omitempty"`
+	SurfaceTypes  []SurfaceType  `json:"surface_types"`
+	Sources       []Source       `json:"sources"`
+}
+
+// Git is the commit a repo was at, and whether its working tree had
+// changes, tracked or not, that the commit does not hold.
+type Git struct {
+	Commit string `json:"commit"`
+	Dirty  bool   `json:"dirty"`
+}
+
+// SurfaceType is a registered surface type and its version.
+type SurfaceType struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// Source is a file a run loaded, relative to the repo root, and its
+// sha256 in hex.
+type Source struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
 }
 
 // SecretResolvedData is the payload of a secret_resolved event: where a
@@ -454,9 +492,78 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, p); err != nil {
 			return fmt.Errorf("%s payload: %w", env.Type, err)
 		}
+		payload.Map(p, readArtifact)
 		e.Payload = p
 	}
 	return nil
+}
+
+// ArtifactsDir is the directory inside a run directory that holds its
+// artifacts.
+const ArtifactsDir = "artifacts"
+
+// Artifact refers to a value the engine stored in a file of its own
+// rather than in an event: text over 64 KiB, and any bytes that are not
+// UTF-8 text. Nothing is ever truncated; the file holds the whole value.
+// Path is relative to the run directory, so a run directory can be moved.
+// In an event it is written as a JSON object whose "$artifact" key holds
+// Path; reading an event gives an Artifact wherever one was written. So
+// that no other value is taken for one, the engine writes every map key
+// that starts with "$" with one more, which reading removes.
+type Artifact struct {
+	Path        string `json:"$artifact"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	ContentType string `json:"content_type"`
+	// Text says the value was text (a string); otherwise it was bytes.
+	Text bool `json:"text,omitempty"`
+}
+
+// readArtifact gives the Artifact a JSON object read from an event refers
+// to or, for any other object, the object with the "$" the engine added
+// before each key that starts with one removed.
+func readArtifact(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	p, ok := m["$artifact"].(string)
+	if !ok {
+		out := make(map[string]any, len(m))
+		for k, x := range m {
+			out[strings.TrimPrefix(k, "$")] = x
+		}
+		return out
+	}
+	a := Artifact{Path: p}
+	a.Size, _ = jsonInt(m["size"])
+	a.SHA256, _ = m["sha256"].(string)
+	a.ContentType, _ = m["content_type"].(string)
+	a.Text, _ = m["text"].(bool)
+	return a
+}
+
+func jsonInt(v any) (int64, bool) {
+	f, ok := v.(float64)
+	return int64(f), ok
+}
+
+// ReadArtifact reads the file a refers to and checks that it holds what a
+// says: its size and sha256.
+func (r *Run) ReadArtifact(a Artifact) ([]byte, error) {
+	clean := path.Clean(a.Path)
+	if path.IsAbs(clean) || !strings.HasPrefix(clean, ArtifactsDir+"/") {
+		return nil, fmt.Errorf("artifact %q is not under %s/ in the run directory", a.Path, ArtifactsDir)
+	}
+	data, err := os.ReadFile(filepath.Join(r.Dir, filepath.FromSlash(clean)))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if int64(len(data)) != a.Size || hex.EncodeToString(sum[:]) != a.SHA256 {
+		return nil, fmt.Errorf("artifact %s: holds %d bytes with sha256 %x, want %d bytes with sha256 %s", a.Path, len(data), sum, a.Size, a.SHA256)
+	}
+	return data, nil
 }
 
 // Run is the evidence of one run, read from its run directory.

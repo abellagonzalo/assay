@@ -3,6 +3,7 @@
 package assay
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -93,8 +94,8 @@ var ErrEmptySelection = fmt.Errorf("%w: no flow matches", ErrUsage)
 var ErrInvalidRunID = fmt.Errorf("%w: invalid run id", ErrUsage)
 
 // ErrRunExists is returned by Run when RunOptions.RunID names a run that is
-// already recorded; a replay never overwrites evidence. It is a usage
-// error.
+// already recorded, or RunOptions.Out a directory that holds files; a run
+// never overwrites evidence. It is a usage error.
 var ErrRunExists = fmt.Errorf("%w: run already exists", ErrUsage)
 
 // runIDPattern is the run id format, YYYYMMDD-HHMMSS-xxxx: the UTC start
@@ -281,6 +282,15 @@ type RunOptions struct {
 	FlowTimeout time.Duration
 	// OnEvent, if set, observes each event right after it is recorded.
 	OnEvent func(evidence.Event)
+	// Args are the command-line arguments that started the run, if any;
+	// run_started records them.
+	Args []string
+	// Out, if set, is the run directory to record the run in, instead of
+	// .assay/runs/<run_id>/; relative paths are taken from the working
+	// directory. It must not exist or be empty: a run never overwrites
+	// evidence. A run directory refers to nothing outside itself, so it
+	// can be moved or uploaded whole.
+	Out string
 }
 
 // DefaultFlowTimeout bounds a flow when neither its header,
@@ -338,8 +348,19 @@ type Finding struct {
 // error, and records nothing, only for a usage error: a flow that does not
 // exist, or an invalid or already recorded opts.RunID.
 func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
+	out := ""
+	if opts.Out != "" {
+		abs, err := filepath.Abs(opts.Out)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkRunDirFree(abs); err != nil {
+			return nil, err
+		}
+		out = abs
+	}
 	if opts.RunID != "" {
-		if err := p.checkReplay(opts.RunID); err != nil {
+		if err := p.checkReplay(opts.RunID, out == ""); err != nil {
 			return nil, err
 		}
 	}
@@ -347,7 +368,10 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	runID, runDir, err := p.newRunDir(opts.RunID)
+	// The repo's state is read before the run directory exists, which
+	// would otherwise make a repo that does not ignore it dirty.
+	gitState := gitState(p.root)
+	runID, runDir, err := p.newRunDir(opts.RunID, out)
 	if err != nil {
 		return nil, err
 	}
@@ -363,8 +387,12 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		defer cancel()
 	}
 	env, envProblem := p.environment(opts.Env)
-	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{Schema: evidence.SchemaVersion, RunID: runID, Env: env, Flows: ids,
-		ConfigFiles: p.cfg.Files, Config: p.cfg.Effective})
+	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{
+		Schema: evidence.SchemaVersion, EngineVersion: engineVersion(), Git: gitState,
+		RunID: runID, Env: env, Seed: runID, Args: opts.Args, Flows: ids,
+		ConfigFiles: p.cfg.Files, Config: p.cfg.Effective,
+		SurfaceTypes: surfaceTypes(), Sources: p.sources(ids),
+	})
 
 	pf := p.preflight(ctx, rec, env, envProblem, ids, all)
 	defer pf.close()
@@ -664,16 +692,16 @@ func (p *Project) flowIDs() ([]string, error) {
 	return ids, err
 }
 
-// checkReplay checks that a run can replay id: it is a run id, and no run
-// with it is recorded.
-func (p *Project) checkReplay(id string) error {
+// checkReplay checks that a run can replay id: it is a run id and, when
+// inRuns says the run goes under runs/, no run with it is recorded there.
+func (p *Project) checkReplay(id string, inRuns bool) error {
 	if !runIDPattern.MatchString(id) {
 		return fmt.Errorf("%w %q: want YYYYMMDD-HHMMSS-xxxx (UTC start time, 4 lowercase base36 chars)", ErrInvalidRunID, id)
 	}
 	if _, err := time.Parse(runIDTime, id[:len(runIDTime)]); err != nil {
 		return fmt.Errorf("%w %q: %s is not a date and time", ErrInvalidRunID, id, id[:len(runIDTime)])
 	}
-	if dir := p.runDir(id); exists(dir) {
+	if dir := p.runDir(id); inRuns && exists(dir) {
 		return fmt.Errorf("%w: %s", ErrRunExists, dir)
 	}
 	return nil
@@ -686,9 +714,34 @@ func exists(path string) bool {
 
 func (p *Project) runDir(id string) string { return filepath.Join(p.dir, "runs", id) }
 
-// newRunDir creates the run directory under runs/ for the run id replay,
-// or for a fresh run id when replay is empty, and returns the id.
-func (p *Project) newRunDir(replay string) (id, dir string, err error) {
+// checkRunDirFree checks that a run can be recorded in dir: it does not exist, or
+// is an empty directory.
+func checkRunDirFree(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: --out %s: %v", ErrUsage, dir, err)
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("%w: %s is not empty", ErrRunExists, dir)
+	}
+	return nil
+}
+
+// newRunDir creates the run directory for the run id replay, or for a
+// fresh run id when replay is empty, and returns the id. The directory is
+// out when set, or runs/<id>/.
+func (p *Project) newRunDir(replay, out string) (id, dir string, err error) {
+	if out != "" {
+		id = cmp.Or(replay, newRunID())
+		if err := os.MkdirAll(out, 0o755); err != nil {
+			return "", "", err
+		}
+		// The directory may have filled since Run checked it.
+		return id, out, checkRunDirFree(out)
+	}
 	runs := filepath.Join(p.dir, "runs")
 	if err := os.MkdirAll(runs, 0o755); err != nil {
 		return "", "", err

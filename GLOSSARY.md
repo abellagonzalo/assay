@@ -120,6 +120,10 @@ _Avoid_: Log, trace, output
 One entry in a run's evidence, numbered in order so that a report or an author can cite it.
 _Avoid_: Record, entry, line
 
+**Artifact**:
+A value too large or not textual enough to sit in an event (text over 64 KiB, or bytes that are not UTF-8 text), stored whole in its own file under the run directory's `artifacts/` and referenced from the event by relative path, size, sha256 and content type.
+_Avoid_: Attachment, blob, dump
+
 **Report**:
 A human- or tool-readable rendering of a run's evidence (e.g. Markdown, JUnit) that adds nothing the evidence does not hold.
 _Avoid_: Summary, result file

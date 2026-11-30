@@ -3,17 +3,32 @@
 package record
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/payload"
 )
+
+// TextLimit is the longest text an event holds; longer text, and any
+// bytes that are not UTF-8 text, are stored as artifacts.
+const TextLimit = 64 << 10
 
 // Recorder appends events to one run's events.jsonl. It is not safe for
 // concurrent use; flows run sequentially.
 type Recorder struct {
+	dir     string
 	f       *os.File
 	seq     int64
 	onEvent func(evidence.Event)
@@ -31,7 +46,7 @@ func Create(runDir string, onEvent func(evidence.Event)) (*Recorder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Recorder{f: f, onEvent: onEvent}, nil
+	return &Recorder{dir: runDir, f: f, onEvent: onEvent}, nil
 }
 
 // Emit records an event of type t with the current context and returns its
@@ -53,6 +68,7 @@ func (r *Recorder) write(e evidence.Event) int64 {
 	e.Seq = r.seq
 	e.TS = time.Now().UTC()
 	e.Flow, e.Phase, e.Step, e.Attempt = r.Flow, r.Phase, r.Step, r.Attempt
+	e.Payload = r.externalize(e.Payload)
 	line, err := json.Marshal(e)
 	if err == nil {
 		_, err = r.f.Write(append(line, '\n'))
@@ -79,4 +95,91 @@ func (r *Recorder) Close() error {
 		r.err = err
 	}
 	return r.err
+}
+
+// externalize gives a copy of the payload p points to in which every text
+// over TextLimit, every string and all bytes that are not UTF-8 text (which
+// JSON cannot hold unchanged), are stored as
+// artifacts and replaced by references to them. Bytes that are UTF-8 text
+// are recorded as text, and map keys starting with "$" get one more. The producer's payload is left as it was.
+func (r *Recorder) externalize(p any) any {
+	v := reflect.ValueOf(p)
+	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
+		return p
+	}
+	c := reflect.New(v.Elem().Type())
+	c.Elem().Set(v.Elem())
+	out := c.Interface()
+	payload.Map(out, func(x any) any {
+		switch x := x.(type) {
+		case string:
+			if len(x) > TextLimit || !utf8.ValidString(x) {
+				return r.store([]byte(x), true)
+			}
+		case []byte:
+			if utf8.Valid(x) {
+				if len(x) > TextLimit {
+					return r.store(x, true)
+				}
+				return string(x)
+			}
+			return r.store(x, false)
+		case map[string]any:
+			return escapeKeys(x)
+		}
+		return x
+	})
+	return out
+}
+
+// escapeKeys gives m with one more "$" before each key that starts with
+// one, so that no value a flow or surface produced reads back as an
+// artifact reference.
+func escapeKeys(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if strings.HasPrefix(k, "$") {
+			k = "$" + k
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// store writes data to a file under artifacts/, named by its sha256 so
+// that the same value is stored once, and gives the reference to it.
+func (r *Recorder) store(data []byte, text bool) evidence.Artifact {
+	sum := sha256.Sum256(data)
+	ext := ".bin"
+	if text && utf8.Valid(data) {
+		ext = ".txt"
+	}
+	rel := path.Join(evidence.ArtifactsDir, hex.EncodeToString(sum[:])+ext)
+	a := evidence.Artifact{Path: rel, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), ContentType: http.DetectContentType(data), Text: text}
+	if err := r.writeArtifact(filepath.Join(r.dir, filepath.FromSlash(rel)), data); err != nil && r.err == nil {
+		r.err = err
+	}
+	return a
+}
+
+// writeArtifact writes data to file, durably, unless it exists already.
+func (r *Recorder) writeArtifact(file string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

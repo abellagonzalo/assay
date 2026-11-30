@@ -1,0 +1,913 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/abellagonzalo/assay/evidence/schema/1",
+  "title": "assay event, schema 1",
+  "description": "One line of a run's events.jsonl. Adding event types or fields keeps schema 1; removing or renaming any bumps it.",
+  "type": "object",
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Numbers events from 1 in the order they happened."
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "type": {
+      "enum": [
+        "call_finished",
+        "call_started",
+        "cleanup_finished",
+        "clock",
+        "defer_registered",
+        "expect",
+        "finding",
+        "flow_finished",
+        "flow_started",
+        "log",
+        "phase_finished",
+        "phase_started",
+        "poll_attempt",
+        "poll_finished",
+        "poll_started",
+        "preflight_problem",
+        "problem",
+        "run_finished",
+        "run_started",
+        "secret_resolved",
+        "step_finished",
+        "step_not_reached",
+        "step_started",
+        "uid"
+      ]
+    },
+    "flow": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "step": {
+      "type": "string"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The poll attempt the event happened during."
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "On *_finished events: the time since the matching *_started, from a monotonic clock."
+    }
+  },
+  "required": [
+    "seq",
+    "ts",
+    "type"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "call_finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "call": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The seq of the call_started."
+          },
+          "result": {
+            "$ref": "#/$defs/value",
+            "description": "What the call returned."
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/value"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "call"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "call_started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "surface": {
+            "type": "string"
+          },
+          "surface_type": {
+            "type": "string"
+          },
+          "primitive": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "required": [
+          "surface",
+          "surface_type",
+          "primitive",
+          "args"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "cleanup_finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "defer": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The seq of the defer_registered."
+          },
+          "outcome": {
+            "$ref": "#/$defs/cleanup_outcome"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "defer",
+          "outcome"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "clock"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "time"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "defer_registered"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          },
+          "kwargs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/value"
+            }
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "col": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "args",
+          "file",
+          "line",
+          "col"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "expect"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "matcher": {
+            "type": "string"
+          },
+          "negated": {
+            "type": "boolean"
+          },
+          "expected": {
+            "$ref": "#/$defs/value",
+            "description": "What the matcher was given."
+          },
+          "actual": {
+            "$ref": "#/$defs/value",
+            "description": "The value observed, in full."
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "label",
+          "matcher",
+          "ok"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "finding"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "defer": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The seq of the defer_registered it cites."
+          },
+          "cleanup": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The seq of the cleanup_finished it cites."
+          },
+          "outcome": {
+            "$ref": "#/$defs/cleanup_outcome"
+          },
+          "leftovers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "flow_finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "verdict": {
+            "enum": [
+              "pass",
+              "fail",
+              "error",
+              "skipped"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "author",
+              "environment"
+            ]
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "flow_started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "seed": {
+            "type": "string",
+            "description": "The flow's ctx.random seed, in hex."
+          }
+        },
+        "required": [
+          "description",
+          "seed"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "log"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/value",
+            "description": "What the flow attached."
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "phase_finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "phase_started"
+          }
+        }
+      },
+      "then": {
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "poll_attempt"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "poll": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The seq of the poll_started."
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "elapsed_ms": {
+            "type": "integer"
+          },
+          "matched": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          },
+          "failure": {
+            "type": "string"
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "required": [
+          "poll",
+          "attempt",
+          "elapsed_ms",
+          "matched",
+          "calls"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "poll_finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "poll": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The seq of the poll_started."
+          },
+          "outcome": {
+            "enum": [
+              "matched",
+              "exhausted",
+              "error"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "poll",
+          "outcome",
+          "attempts"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "poll_started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "timeout": {
+            "type": "string"
+          },
+          "interval": {
+            "type": "string"
+          },
+          "check": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "timeout",
+          "interval",
+          "check"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "preflight_problem"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/problem"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "problem"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/problem"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "run_finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "completed",
+              "aborted",
+              "preflight_failed"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "run_started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "schema": {
+            "const": 1,
+            "description": "The version of this event format."
+          },
+          "engine_version": {
+            "type": "string",
+            "description": "The version of the assay module the binary was built with."
+          },
+          "git": {
+            "type": "object",
+            "properties": {
+              "commit": {
+                "type": "string"
+              },
+              "dirty": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "commit",
+              "dirty"
+            ],
+            "additionalProperties": false,
+            "description": "The commit the repo was at and whether its working tree had changes; absent outside a git repo."
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^\\d{8}-\\d{6}-[0-9a-z]{4}$"
+          },
+          "env": {
+            "type": "string",
+            "description": "The environment the run ran against."
+          },
+          "seed": {
+            "type": "string",
+            "description": "What every flow's ctx.random seed derives from, with the flow's id."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The command-line arguments that started the run."
+          },
+          "flows": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "config_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "config": {
+            "type": "object",
+            "description": "The effective config."
+          },
+          "surface_types": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "$ref": "#/$defs/sha256"
+                }
+              },
+              "required": [
+                "file",
+                "sha256"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Each flow and helper the run loads, relative to the repo root, with its sha256."
+          }
+        },
+        "required": [
+          "schema",
+          "engine_version",
+          "run_id",
+          "seed",
+          "flows",
+          "surface_types",
+          "sources"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "secret_resolved"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "arg": {
+            "type": "string"
+          },
+          "resolved": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "arg",
+          "resolved"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "step_finished"
+          }
+        }
+      },
+      "then": {
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "step_not_reached"
+          }
+        }
+      },
+      "then": {
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "step_started"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "implicit": {
+            "type": "boolean"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "uid"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "uid": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "prefix"
+        ]
+      }
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "value": {
+      "description": "A value a flow or surface produced, as JSON. Text over 64 KiB, and strings and bytes that are not UTF-8 text, are stored under artifacts/ and appear as an artifact reference.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/artifact"
+        },
+        {
+          "type": [
+            "null",
+            "boolean",
+            "number",
+            "string"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        {
+          "type": "object",
+          "not": {
+            "required": [
+              "$artifact"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/value"
+          }
+        }
+      ]
+    },
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "$artifact": {
+          "type": "string",
+          "pattern": "^artifacts/[^/]+$",
+          "description": "The file, relative to the run directory."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "content_type": {
+          "type": "string"
+        },
+        "text": {
+          "type": "boolean",
+          "description": "The value was a string; otherwise it was bytes."
+        }
+      },
+      "required": [
+        "$artifact",
+        "size",
+        "sha256",
+        "content_type"
+      ],
+      "additionalProperties": false
+    },
+    "problem": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warning",
+            "hint"
+          ]
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "col": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message"
+      ]
+    },
+    "cleanup_outcome": {
+      "enum": [
+        "ok",
+        "cleanup_failed",
+        "not_finished",
+        "not_run"
+      ]
+    }
+  }
+}
