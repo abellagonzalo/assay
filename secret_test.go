@@ -367,3 +367,51 @@ func TestASurfaceCannotBeNamedSecrets(t *testing.T) {
 
 	wantProblem(t, check(t, root), "secrets_surface", ".assay/config.yaml", 0, 0)
 }
+
+func TestAFlowBoundToBeSkippedResolvesNoReference(t *testing.T) {
+	failing := func(log string) string { return "${cmd:echo ran >> " + log + "; exit 1}" }
+	root := project(t, map[string]string{
+		"config.yaml": `version: 1
+defaults: { environment: local }
+surfaces:
+  shell: { type: terminal }
+  api: { type: terminal }
+secrets:
+  staging_only: { description: "Only staging has one." }
+  everywhere: "` + failing("secret.log") + `"
+environments:
+  local:
+    shell: { env: { VALUE: "` + failing("binding.log") + `" } }
+  staging:
+    shell: {}
+    api: {}
+    secrets:
+      staging_only: "x"
+`,
+		"flows/unset.star":   "\"\"\"Reads a secret local does not set.\"\"\"\ndef verify(ctx, shell):\n    ctx.secret(\"staging_only\")\n",
+		"flows/unbound.star": "\"\"\"Uses a surface local does not bind.\"\"\"\ndef verify(ctx, api):\n    ctx.secret(\"everywhere\")\n",
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	if res.Outcome != assay.OutcomeCompleted {
+		t.Fatalf("outcome = %q, want completed; problems: %v", res.Outcome, res.Problems)
+	}
+	want := map[string]string{
+		"unset":   `secret "staging_only" is not set in environment "local"`,
+		"unbound": `surface "api" is not bound in environment "local"`,
+	}
+	if len(res.Flows) != len(want) {
+		t.Fatalf("got %d verdicts, want %d", len(res.Flows), len(want))
+	}
+	for _, f := range res.Flows {
+		if f.Verdict != assay.VerdictSkipped || f.Reason != want[f.ID] {
+			t.Errorf("%s: %s (%s), want skipped: %s", f.ID, f.Verdict, f.Reason, want[f.ID])
+		}
+	}
+	for _, log := range []string{"binding.log", "secret.log"} {
+		if n := lines(t, filepath.Join(root, log)); n != 0 {
+			t.Errorf("a command only a skipped flow needs ran %d times (%s), want never", n, log)
+		}
+	}
+}

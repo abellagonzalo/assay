@@ -28,6 +28,8 @@ type preflightResult struct {
 	// secrets holds the value of each secret the flows read that is set in
 	// the environment and resolved.
 	secrets map[string]string
+	// skips holds, for each flow bound to be skipped, why.
+	skips map[string]string
 }
 
 // preflight makes the checks a run makes before any flow starts, in
@@ -35,26 +37,28 @@ type preflightResult struct {
 //
 //  1. the config is valid;
 //  2. the environment exists (envProblem, when it does not);
-//  3. the surfaces the flows use are bound and complete: an unbound one
-//     skips its flow, and an incomplete binding is a config problem;
+//  3. the surfaces the flows use are bound and complete, and the secrets
+//     they read are set: an unbound surface or an unset secret skips its
+//     flow, and an incomplete binding is a config problem;
 //  4. every ${…} the run needs resolves: those in env's bindings of the
-//     surfaces the selected flows use and in the secrets they read that
-//     env sets, each distinct one once, recording a secret_resolved event
-//     for it. Like reachability, this covers every flow that parses, also
-//     one blocked or bound to be skipped, so its problems show in the
-//     same run;
+//     surfaces the selected flows use and in the secrets they read, each
+//     distinct one once, recording a secret_resolved event for it. Like
+//     reachability, this covers every flow that parses, also one the
+//     static check blocked, so its problems show in the same run, but not
+//     one bound to be skipped, which needs nothing;
 //  5. the flows pass the static check, against env's bindings and for
 //     flowcode collisions;
 //  6. transports come up, which is a no-op until there are transports;
-//  7. every surface the selected flows use that env binds is opened and
-//     answers its Ping, including the surfaces of a flow the static check
-//     blocked, so their problems show in the same run.
+//  7. every surface the selected flows use is opened and answers its
+//     Ping, including the surfaces of a flow the static check blocked, so
+//     their problems show in the same run, but not those of a flow bound
+//     to be skipped.
 //
 // Only the surfaces of the selected flows are opened. The caller closes
 // what preflight opened, whatever the problems. A flow file that cannot
 // be read is a problem that ends the checks.
 func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env string, envProblem *Problem, ids, all []string) *preflightResult {
-	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}}
+	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}, skips: map[string]string{}}
 	pf.problems = append(pf.problems, p.configProblems()...)
 	if p.cfgBroken {
 		return pf
@@ -69,6 +73,9 @@ func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env strin
 		return pf
 	}
 	pf.flows = flows
+	for _, f := range flows {
+		pf.skips[f.ID] = p.skipReason(env, flow.Uses{Surfaces: f.Surfaces, Secrets: f.Secrets})
+	}
 	pf.problems = append(pf.problems, p.resolveRefs(ctx, rec, env, used, pf)...)
 	pf.problems = append(pf.problems, problems...)
 	pf.problems = append(pf.problems, p.reach(ctx, env, used.Surfaces, pf)...)
@@ -76,8 +83,9 @@ func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env strin
 }
 
 // resolveRefs resolves into pf the references in env's bindings of the
-// surfaces in used and in the secrets in used that env sets, and gives a
-// problem for each that does not resolve.
+// surfaces in used and in the secrets in used, and gives a problem for
+// each that does not resolve. used names only surfaces env binds and
+// secrets env sets: those of a flow bound to be skipped are left out.
 func (p *Project) resolveRefs(ctx context.Context, rec *record.Recorder, env string, used flow.Uses, pf *preflightResult) Problems {
 	r := &secret.Resolver{Root: p.root, OnResolve: func(ref secret.Ref, err error) {
 		rec.Emit(evidence.SecretResolved, &evidence.SecretResolvedData{Source: ref.Source, Arg: ref.Arg, Resolved: err == nil})
@@ -85,8 +93,8 @@ func (p *Project) resolveRefs(ctx context.Context, rec *record.Recorder, env str
 	interp := func(s string) (string, error) { return r.Interpolate(ctx, s) }
 	bindings := p.cfg.Environments[env]
 	for _, name := range used.Surfaces {
-		b, bound := bindings[name]
-		if !bound || !b.Refs() {
+		b := bindings[name]
+		if !b.Refs() {
 			continue
 		}
 		cfg, err := b.Resolve(interp)
@@ -97,10 +105,7 @@ func (p *Project) resolveRefs(ctx context.Context, rec *record.Recorder, env str
 		pf.resolved[name] = cfg
 	}
 	for _, name := range used.Secrets {
-		raw, set := p.cfg.SecretValue(env, name)
-		if !set {
-			continue
-		}
+		raw, _ := p.cfg.SecretValue(env, name)
 		if v, err := interp(raw); err == nil {
 			pf.secrets[name] = v
 		}
@@ -127,16 +132,18 @@ func resolveHint(ref secret.Ref) string {
 	return "create the file, relative to the repo root, holding the value"
 }
 
-// reach opens and pings, for the run, every surface in used that env
-// binds and whose references resolved, adding each to pf.surfaces, and gives a problem for each that cannot
-// be opened or does not answer. used must name each surface once. A run cut short meanwhile gets no
-// problems: a Ping it cancelled says nothing about the environment.
+// reach opens and pings, for the run, every surface in used whose
+// references resolved, adding each to pf.surfaces, and gives a problem
+// for each that cannot be opened or does not answer. used must name each
+// surface once, and only surfaces env binds. A run cut short meanwhile
+// gets no problems: a Ping it cancelled says nothing about the
+// environment.
 func (p *Project) reach(ctx context.Context, env string, used []string, pf *preflightResult) Problems {
 	bindings := p.cfg.Environments[env]
 	var problems Problems
 	for _, name := range used {
-		b, bound := bindings[name]
-		if !bound || pf.failed[name] {
+		b := bindings[name]
+		if pf.failed[name] {
 			continue
 		}
 		cfg := b.Config
@@ -176,33 +183,45 @@ func unreachable(file, env, name string, t *surface.Type, what string, err error
 		fmt.Sprintf("check that the system is up and that %s in %s points at it", where, file))
 }
 
+// skipReason gives why a flow that uses uses is skipped in env: a
+// secret it reads that env does not set or, failing that, a surface it
+// uses that env does not bind. It is empty for a flow that can run there.
+func (p *Project) skipReason(env string, uses flow.Uses) string {
+	for _, name := range uses.Secrets {
+		if _, set := p.cfg.SecretValue(env, name); !set {
+			if env == "" {
+				return fmt.Sprintf("secret %q is not set", name)
+			}
+			return fmt.Sprintf("secret %q is not set in environment %q", name, env)
+		}
+	}
+	bindings := p.cfg.Environments[env]
+	for _, name := range uses.Surfaces {
+		if _, bound := bindings[name]; !bound {
+			if env == "" {
+				return fmt.Sprintf("surface %q is not bound: no environment is configured", name)
+			}
+			return fmt.Sprintf("surface %q is not bound in environment %q", name, env)
+		}
+	}
+	return ""
+}
+
 // forFlow gives the surfaces and the secrets f uses or, when a surface
 // is not bound or a secret is not set, its skipped verdict.
-func (pf *preflightResult) forFlow(f *flow.Flow, env string) (map[string]*flow.Surface, map[string]string, *FlowVerdict) {
+func (pf *preflightResult) forFlow(f *flow.Flow) (map[string]*flow.Surface, map[string]string, *FlowVerdict) {
+	if reason := pf.skips[f.ID]; reason != "" {
+		return nil, nil, &FlowVerdict{ID: f.ID, Verdict: VerdictSkipped, Reason: reason}
+	}
+	// A flow that is not skipped had its secrets resolved and its surfaces
+	// opened, or pre-flight failed.
 	secrets := map[string]string{}
 	for _, name := range f.Secrets {
-		v, ok := pf.secrets[name]
-		if !ok {
-			// A secret that is set resolved, or pre-flight failed.
-			reason := fmt.Sprintf("secret %q is not set in environment %q", name, env)
-			if env == "" {
-				reason = fmt.Sprintf("secret %q is not set", name)
-			}
-			return nil, nil, &FlowVerdict{ID: f.ID, Verdict: VerdictSkipped, Reason: reason}
-		}
-		secrets[name] = v
+		secrets[name] = pf.secrets[name]
 	}
 	out := map[string]*flow.Surface{}
 	for _, name := range f.Surfaces {
-		s := pf.surfaces[name]
-		if s == nil {
-			reason := fmt.Sprintf("surface %q is not bound in environment %q", name, env)
-			if env == "" {
-				reason = fmt.Sprintf("surface %q is not bound: no environment is configured", name)
-			}
-			return nil, nil, &FlowVerdict{ID: f.ID, Verdict: VerdictSkipped, Reason: reason}
-		}
-		out[name] = s
+		out[name] = pf.surfaces[name]
 	}
 	return out, secrets, nil
 }

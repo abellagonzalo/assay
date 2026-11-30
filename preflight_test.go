@@ -306,3 +306,29 @@ func TestPreflightReachesTheSurfacesOfAFlowWithAStaticProblem(t *testing.T) {
 		t.Errorf("opened %q, want only b: a flow that does not parse uses no surface", p.opened)
 	}
 }
+
+func TestPreflightDoesNotReachASurfaceOnlyAFlowBoundToBeSkippedUses(t *testing.T) {
+	p := newProbe(t)
+	root := project(t, map[string]string{
+		"config.yaml": `version: 1
+defaults: { environment: local }
+surfaces:
+  b: { type: probe }
+secrets:
+  s: { description: "Local does not set it." }
+environments:
+  local:
+    b: { down: true }
+`,
+		"flows/x.star": "\"\"\"Uses b and reads s.\"\"\"\ndef verify(ctx, b):\n    ctx.secret(\"s\")\n",
+	})
+
+	res := runPreflight(t, root, assay.RunOptions{})
+
+	if res.Outcome != assay.OutcomeCompleted || res.Flows[0].Verdict != assay.VerdictSkipped {
+		t.Errorf("outcome %q (%v), flows %+v; want completed with x skipped", res.Outcome, res.Problems, res.Flows)
+	}
+	if len(p.opened) != 0 {
+		t.Errorf("opened %q, want none: only a skipped flow uses b", p.opened)
+	}
+}

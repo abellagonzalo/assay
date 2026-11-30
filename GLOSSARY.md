@@ -33,7 +33,7 @@ One operation a surface type offers to flows, such as an HTTP `get` or an SQL `e
 _Avoid_: Method, command, action
 
 **Environment**:
-A named profile (e.g. local, staging) that binds logical surface names to concrete endpoints and their credentials; a flow whose surfaces it does not bind is skipped there.
+A named profile (e.g. local, staging) that binds logical surface names to concrete endpoints and their credentials; a flow that uses a surface it does not bind, or reads a secret it does not set, is skipped there.
 _Avoid_: Profile, stage, target
 
 **Binding**:

@@ -393,7 +393,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		v := FlowVerdict{ID: f.ID}
 		if res.Outcome == OutcomeAborted {
 			v.Verdict, v.Reason = VerdictSkipped, "run aborted: "+res.Reason
-		} else if surfaces, secrets, skipped := pf.forFlow(f, env); skipped != nil {
+		} else if surfaces, secrets, skipped := pf.forFlow(f); skipped != nil {
 			v = *skipped
 		} else {
 			limit := f.Timeout
@@ -516,7 +516,8 @@ func (p *Project) resolve(selected []string) (ids, all []string, err error) {
 // against env too when it is set. Only flows without blocking problems
 // are returned, but used names the declared surfaces and secrets of every
 // flow that parses, blocked or not, once each in the order they are first
-// used.
+// used, except those of a flow bound to be skipped in env, which needs
+// none of them.
 func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow, used flow.Uses, problems Problems, err error) {
 	surfaces := flow.Surfaces{
 		Type: func(name string) *surface.Type {
@@ -561,6 +562,9 @@ func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow,
 		problems = append(problems, found...)
 		if f != nil {
 			flows = append(flows, f)
+		}
+		if p.skipReason(env, declared) != "" {
+			continue
 		}
 		for _, name := range declared.Surfaces {
 			if !slices.Contains(used.Surfaces, name) {
