@@ -215,6 +215,7 @@ type judgement struct {
 	// negated expectation failed, i.e. why the value matched.
 	failed, negatedFailed string
 	paths                 []string
+	pathsOmitted          int
 }
 
 // matcher judges actual against expected. An error means the matcher was
@@ -248,7 +249,7 @@ func (e *expectation) judge(thread *starlark.Thread, name string, m matcher, exp
 	if !ok && e.negated {
 		data.Message = v.negatedFailed
 	} else if !ok {
-		data.Message, data.Paths = v.failed, v.paths
+		data.Message, data.Paths, data.PathsOmitted = v.failed, v.paths, v.pathsOmitted
 	}
 	stateOf(thread).emitWork(thread, evidence.Expect, data)
 	if !ok {

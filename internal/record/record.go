@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -109,6 +110,7 @@ func (r *Recorder) externalize(p any) any {
 	}
 	c := reflect.New(v.Elem().Type())
 	c.Elem().Set(v.Elem())
+	r.cutPlain(c.Elem())
 	out := c.Interface()
 	payload.Map(out, func(x any) any {
 		switch x := x.(type) {
@@ -182,4 +184,56 @@ func (r *Recorder) writeArtifact(file string, data []byte) error {
 		err = cerr
 	}
 	return err
+}
+
+// CutPrefix is how much of a plain text field over TextLimit stays in the
+// event.
+const CutPrefix = 4 << 10
+
+// cutPlain stores, in the struct v (a copy the producer does not hold),
+// every text over TextLimit in a plain string field, such as a message, a
+// reason or an error, as an artifact, and keeps in the field its first
+// CutPrefix bytes followed by the artifact's path. Such fields hold the
+// engine's own words and an author's messages, never a value: dynamic
+// fields are externalize's.
+func (r *Recorder) cutPlain(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		if s := v.String(); len(s) > TextLimit && v.CanSet() {
+			v.SetString(r.storeAndCut(s))
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if f := v.Field(i); f.CanSet() && !payload.Dynamic(f.Type()) {
+				r.cutPlain(f)
+			}
+		}
+	case reflect.Pointer:
+		if !v.IsNil() && v.Elem().Kind() == reflect.Struct && v.CanSet() {
+			c := reflect.New(v.Elem().Type())
+			c.Elem().Set(v.Elem())
+			r.cutPlain(c.Elem())
+			v.Set(c)
+		}
+	case reflect.Slice:
+		if k := v.Type().Elem().Kind(); v.Len() > 0 && v.CanSet() && (k == reflect.String || k == reflect.Struct || k == reflect.Pointer) {
+			c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+			reflect.Copy(c, v)
+			for i := range c.Len() {
+				r.cutPlain(c.Index(i))
+			}
+			v.Set(c)
+		}
+	}
+}
+
+// storeAndCut stores s as an artifact and gives its first CutPrefix bytes,
+// cut on a character boundary, with its size and the artifact's path.
+func (r *Recorder) storeAndCut(s string) string {
+	a := r.store([]byte(s), true)
+	n := CutPrefix
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return fmt.Sprintf("%s… [%d bytes in all, stored whole in %s]", s[:n], len(s), a.Path)
 }

@@ -18,7 +18,7 @@ func Map(p any, f func(any) any) {
 	s := v.Elem()
 	for i := range s.NumField() {
 		fv := s.Field(i)
-		if !fv.CanSet() || !dynamic(fv.Type()) || fv.IsZero() {
+		if !fv.CanSet() || !Dynamic(fv.Type()) || fv.IsZero() {
 			continue
 		}
 		out := Value(fv.Interface(), f)
@@ -40,7 +40,9 @@ var (
 	listType = reflect.TypeFor[[]any]()
 )
 
-func dynamic(t reflect.Type) bool { return t == anyType || t == mapType || t == listType }
+// Dynamic reports whether a field of type t holds dynamic values: any,
+// map[string]any or []any.
+func Dynamic(t reflect.Type) bool { return t == anyType || t == mapType || t == listType }
 
 // Value gives v with f applied to every value inside it, depth first,
 // copying the maps and lists it goes through.

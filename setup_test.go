@@ -14,15 +14,8 @@ import (
 // verdict and the run's events.
 func runFlow(t *testing.T, src string) (assay.FlowVerdict, []evidence.Event) {
 	t.Helper()
-	root := project(t, map[string]string{
-		"config.yaml":     minimalConfig,
-		"flows/flow.star": src,
-	})
-	res := run(t, root)
-	if len(res.Flows) != 1 {
-		t.Fatalf("flows = %+v", res.Flows)
-	}
-	return res.Flows[0], readEvents(t, res.RunDir)
+	v, events, _ := runFlowDir(t, src)
+	return v, events
 }
 
 func TestSetupReturnValueArrivesInVerifyAsData(t *testing.T) {

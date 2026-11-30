@@ -266,6 +266,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "paths_omitted": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": [

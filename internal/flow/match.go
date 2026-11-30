@@ -37,7 +37,7 @@ func diff(path string, actual, expected starlark.Value) ([]string, error) {
 	if err != nil || eq {
 		return nil, err
 	}
-	return []string{fmt.Sprintf("%s: expected %s, got %s", path, expected, actual)}, nil
+	return []string{fmt.Sprintf("%s: expected %s, got %s", path, shortForm(expected), shortForm(actual))}, nil
 }
 
 func isSequence(v starlark.Value) bool {
@@ -57,7 +57,7 @@ func diffDicts(path string, actual, expected *starlark.Dict) ([]string, error) {
 			return nil, err
 		}
 		if !found {
-			out = append(out, fmt.Sprintf("%s: missing, expected %s", keyPath(path, k), e))
+			out = append(out, fmt.Sprintf("%s: missing, expected %s", keyPath(path, k), shortForm(e)))
 			continue
 		}
 		lines, err := diff(keyPath(path, k), a, e)
@@ -68,7 +68,7 @@ func diffDicts(path string, actual, expected *starlark.Dict) ([]string, error) {
 	}
 	for _, item := range actual.Items() {
 		if _, found, _ := expected.Get(item[0]); !found {
-			out = append(out, fmt.Sprintf("%s: unexpected %s", keyPath(path, item[0]), item[1]))
+			out = append(out, fmt.Sprintf("%s: unexpected %s", keyPath(path, item[0]), shortForm(item[1])))
 		}
 	}
 	return out, nil
@@ -79,9 +79,9 @@ func diffSequences(path string, actual, expected starlark.Indexable) ([]string, 
 	for i := 0; i < max(actual.Len(), expected.Len()); i++ {
 		switch {
 		case i >= actual.Len():
-			out = append(out, fmt.Sprintf("%s: missing, expected %s", indexPath(path, i), expected.Index(i)))
+			out = append(out, fmt.Sprintf("%s: missing, expected %s", indexPath(path, i), shortForm(expected.Index(i))))
 		case i >= expected.Len():
-			out = append(out, fmt.Sprintf("%s: unexpected %s", indexPath(path, i), actual.Index(i)))
+			out = append(out, fmt.Sprintf("%s: unexpected %s", indexPath(path, i), shortForm(actual.Index(i))))
 		default:
 			lines, err := diff(indexPath(path, i), actual.Index(i), expected.Index(i))
 			if err != nil {
@@ -93,8 +93,12 @@ func diffSequences(path string, actual, expected starlark.Indexable) ([]string, 
 	return out, nil
 }
 
-// maxMessageLines caps how many lines a to_equal failure message shows.
-const maxMessageLines = 20
+// maxMessageLines caps how many lines a to_equal failure message shows, and
+// maxPaths how many differing paths its expect event lists.
+const (
+	maxMessageLines = 20
+	maxPaths        = 100
+)
 
 // diffMessage shows paths in at most maxMessageLines lines.
 func diffMessage(paths []string) string {
@@ -113,8 +117,9 @@ func toEqual(actual, expected starlark.Value) (judgement, error) {
 	return judgement{
 		matched:       len(paths) == 0,
 		failed:        diffMessage(paths),
-		negatedFailed: fmt.Sprintf("expected a value other than %s", expected),
-		paths:         paths,
+		negatedFailed: fmt.Sprintf("expected a value other than %s", shortForm(expected)),
+		paths:         paths[:min(len(paths), maxPaths)],
+		pathsOmitted:  max(len(paths)-maxPaths, 0),
 	}, nil
 }
 
@@ -122,7 +127,7 @@ func toEqual(actual, expected starlark.Value) (judgement, error) {
 func toMatch(actual, expected starlark.Value) (judgement, error) {
 	s, ok := actual.(starlark.String)
 	if !ok {
-		return judgement{}, fmt.Errorf("the actual value must be a string, got %s %s", actual.Type(), actual)
+		return judgement{}, fmt.Errorf("the actual value must be a string, got %s %s", actual.Type(), shortForm(actual))
 	}
 	pattern, ok := expected.(starlark.String)
 	if !ok {
@@ -134,8 +139,8 @@ func toMatch(actual, expected starlark.Value) (judgement, error) {
 	}
 	return judgement{
 		matched:       re.MatchString(string(s)),
-		failed:        fmt.Sprintf("expected a match for /%s/, got %s", string(pattern), s),
-		negatedFailed: fmt.Sprintf("expected no match for /%s/, got %s", string(pattern), s),
+		failed:        fmt.Sprintf("expected a match for /%s/, got %s", string(pattern), shortForm(s)),
+		negatedFailed: fmt.Sprintf("expected no match for /%s/, got %s", string(pattern), shortForm(s)),
 	}, nil
 }
 
@@ -143,7 +148,7 @@ func toMatch(actual, expected starlark.Value) (judgement, error) {
 func bound(op syntax.Token, holds, fails string) matcher {
 	return func(actual, expected starlark.Value) (judgement, error) {
 		if !isNumber(actual) || !isNumber(expected) {
-			return judgement{}, fmt.Errorf("bounds compare numbers, got %s %s and bound %s %s", actual.Type(), actual, expected.Type(), expected)
+			return judgement{}, fmt.Errorf("bounds compare numbers, got %s %s and bound %s %s", actual.Type(), shortForm(actual), expected.Type(), shortForm(expected))
 		}
 		ok, err := starlark.Compare(op, actual, expected)
 		if err != nil {
@@ -151,8 +156,8 @@ func bound(op syntax.Token, holds, fails string) matcher {
 		}
 		return judgement{
 			matched:       ok,
-			failed:        fmt.Sprintf("expected %s %s, got %s", holds, expected, actual),
-			negatedFailed: fmt.Sprintf("expected %s %s, got %s", fails, expected, actual),
+			failed:        fmt.Sprintf("expected %s %s, got %s", holds, shortForm(expected), shortForm(actual)),
+			negatedFailed: fmt.Sprintf("expected %s %s, got %s", fails, shortForm(expected), shortForm(actual)),
 		}, nil
 	}
 }
@@ -168,18 +173,18 @@ func isNumber(v starlark.Value) bool {
 // toContain matches a substring of a string, an element of a list or tuple
 // that contains expected, or, for a dict, a partial match (see contains).
 func toContain(actual, expected starlark.Value) (judgement, error) {
-	j := judgement{negatedFailed: fmt.Sprintf("expected a value not containing %s, got %s", expected, actual)}
+	j := judgement{negatedFailed: fmt.Sprintf("expected a value not containing %s, got %s", shortForm(expected), shortForm(actual))}
 	switch a := actual.(type) {
 	case starlark.String:
 		e, ok := expected.(starlark.String)
 		if !ok {
-			return judgement{}, fmt.Errorf("a string can only contain a string, got %s %s", expected.Type(), expected)
+			return judgement{}, fmt.Errorf("a string can only contain a string, got %s %s", expected.Type(), shortForm(expected))
 		}
 		j.matched = strings.Contains(string(a), string(e))
-		j.failed = fmt.Sprintf("$: expected a string containing %s, got %s", e, a)
+		j.failed = fmt.Sprintf("$: expected a string containing %s, got %s", shortForm(e), shortForm(a))
 	case *starlark.Dict:
 		if _, ok := expected.(*starlark.Dict); !ok {
-			return judgement{}, fmt.Errorf("a dict can only contain a dict (a partial match), got %s %s; to check for a key, use expect(key in d, …).to_equal(True)", expected.Type(), expected)
+			return judgement{}, fmt.Errorf("a dict can only contain a dict (a partial match), got %s %s; to check for a key, use expect(key in d, …).to_equal(True)", expected.Type(), shortForm(expected))
 		}
 		d, err := contains("$", actual, expected)
 		if err != nil {
@@ -193,7 +198,7 @@ func toContain(actual, expected starlark.Value) (judgement, error) {
 		}
 		j.matched, j.failed = d == nil, d.String()
 	default:
-		return judgement{}, fmt.Errorf("the actual value must be a string, list, tuple or dict, got %s %s", actual.Type(), actual)
+		return judgement{}, fmt.Errorf("the actual value must be a string, list, tuple or dict, got %s %s", actual.Type(), shortForm(actual))
 	}
 	return j, nil
 }
@@ -230,7 +235,7 @@ func contains(path string, actual, expected starlark.Value) (*divergence, error)
 				return nil, err
 			}
 			if !found {
-				return &divergence{message: fmt.Sprintf("%s: missing, expected %s", keyPath(path, k), item[1]), depth: 1}, nil
+				return &divergence{message: fmt.Sprintf("%s: missing, expected %s", keyPath(path, k), shortForm(item[1])), depth: 1}, nil
 			}
 			d, err := contains(keyPath(path, k), x, item[1])
 			if d != nil || err != nil {
@@ -251,7 +256,7 @@ func contains(path string, actual, expected starlark.Value) (*divergence, error)
 	if err != nil || eq {
 		return nil, err
 	}
-	return &divergence{message: fmt.Sprintf("%s: expected %s, got %s", path, expected, actual)}, nil
+	return &divergence{message: fmt.Sprintf("%s: expected %s, got %s", path, shortForm(expected), shortForm(actual))}, nil
 }
 
 // containsAll matches every expected element to a distinct actual element
@@ -276,7 +281,7 @@ func containsAll(path string, actual, expected starlark.Indexable) (*divergence,
 	}
 	e := expected.Index(unmatched)
 	if len(candidates[unmatched]) > 0 {
-		return &divergence{message: fmt.Sprintf("%s[?]: expected %s, but each matching element already matches another expected element", path, e)}, nil
+		return &divergence{message: fmt.Sprintf("%s[?]: expected %s, but each matching element already matches another expected element", path, shortForm(e))}, nil
 	}
 	return containsElement(path, actual, e)
 }
@@ -286,7 +291,7 @@ func containsAll(path string, actual, expected starlark.Indexable) (*divergence,
 func containsElement(path string, actual starlark.Indexable, expected starlark.Value) (*divergence, error) {
 	elem := path + "[?]"
 	if actual.Len() == 0 {
-		return &divergence{message: fmt.Sprintf("%s: expected %s, got an empty list", elem, expected)}, nil
+		return &divergence{message: fmt.Sprintf("%s: expected %s, got an empty list", elem, shortForm(expected))}, nil
 	}
 	var best *divergence
 	var all []string
@@ -298,11 +303,11 @@ func containsElement(path string, actual starlark.Indexable, expected starlark.V
 		if best == nil || d.depth > best.depth {
 			best = d
 		}
-		all = append(all, actual.Index(i).String())
+		all = append(all, shortForm(actual.Index(i)))
 	}
 	if best.depth == 0 {
 		// No element shares any structure with expected: list them.
-		return &divergence{message: fmt.Sprintf("%s: expected %s, got none of %s", elem, expected, strings.Join(all, ", "))}, nil
+		return &divergence{message: fmt.Sprintf("%s: expected %s, got none of %s", elem, shortForm(expected), cut(strings.Join(all, ", ")))}, nil
 	}
 	return best, nil
 }

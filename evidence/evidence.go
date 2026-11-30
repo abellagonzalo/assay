@@ -344,18 +344,20 @@ type CallFinishedData struct {
 
 // ExpectData is the payload of an expect event: one expectation, the value
 // it observed in full, and whether it held. Message explains a failure;
-// Paths lists, for a failed to_equal, every path where actual and expected
-// differ. Every expect event is an assertion the flow made; a poll's
-// attempts are recorded as poll_attempt events instead.
+// Paths lists, for a failed to_equal, the paths where actual and expected
+// differ, up to 100; PathsOmitted counts the others. Every expect event is
+// an expectation the flow judged; a poll's attempts are recorded as
+// poll_attempt events instead.
 type ExpectData struct {
-	Label    string   `json:"label"`
-	Matcher  string   `json:"matcher"`
-	Negated  bool     `json:"negated,omitempty"` // the matcher was reached through .not_
-	Expected any      `json:"expected"`
-	Actual   any      `json:"actual"`
-	OK       bool     `json:"ok"`
-	Message  string   `json:"message,omitempty"`
-	Paths    []string `json:"paths,omitempty"`
+	Label        string   `json:"label"`
+	Matcher      string   `json:"matcher"`
+	Negated      bool     `json:"negated,omitempty"` // the matcher was reached through .not_
+	Expected     any      `json:"expected"`
+	Actual       any      `json:"actual"`
+	OK           bool     `json:"ok"`
+	Message      string   `json:"message,omitempty"`
+	Paths        []string `json:"paths,omitempty"`
+	PathsOmitted int      `json:"paths_omitted,omitempty"`
 }
 
 // PollStartedData is the payload of a poll_started event: how long the

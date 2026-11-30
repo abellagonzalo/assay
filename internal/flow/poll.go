@@ -12,23 +12,6 @@ import (
 	"github.com/abellagonzalo/assay/surface"
 )
 
-// maxShort is how many characters of a value its short form keeps.
-const maxShort = 200
-
-// shortForm gives a value as poll messages and evidence show it: its
-// Starlark form, without a result object's Verbose fields (such as an HTTP
-// response's headers and raw body), cut to maxShort characters.
-func shortForm(v starlark.Value) string {
-	s := v.String()
-	if o, ok := v.(*objectValue); ok {
-		s = o.v.Object.Name + "(" + starlarkFields(o.v, true) + ")"
-	}
-	if r := []rune(s); len(r) > maxShort {
-		return string(r[:maxShort]) + "…"
-	}
-	return s
-}
-
 // The poll defaults: how long a poll may wait, and how long it waits
 // between attempts.
 const (
