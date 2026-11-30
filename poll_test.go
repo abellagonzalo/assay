@@ -514,7 +514,7 @@ def verify(ctx, db):
 	}
 }
 
-func TestPollStartsNoAttemptWithLessTimeLeftThanItsLongestAttemptTook(t *testing.T) {
+func TestExhaustedPollCitesItsLastAttemptNotCutShortByItsEnd(t *testing.T) {
 	root := project(t, map[string]string{"config.yaml": terminalConfig, "flows/flow.star": `"""The command is slow and never succeeds."""
 
 def verify(ctx, shell):
@@ -522,17 +522,32 @@ def verify(ctx, shell):
     poll(lambda: shell.run("sleep 0.1; echo not yet; exit 3"), until = lambda r: False, timeout = "300ms", interval = "10ms")
 `})
 	res := runWith(t, root, assay.RunOptions{})
-	v := flowVerdict(t, res)
-	if v.Verdict != assay.VerdictFail || strings.Contains(v.Reason, "timeout") || !strings.Contains(v.Reason, "exit") {
-		t.Fatalf("verdict = %q (%s), want fail citing the command's exit, not a timeout", v.Verdict, v.Reason)
-	}
 	_, finished, attempts := pollEvents(t, readEvents(t, res.RunDir))
-	for i, e := range attempts {
-		if d := e.Payload.(*evidence.PollAttemptData); strings.Contains(d.Failure, "timeout") {
-			t.Errorf("attempt %d = %+v, want none cut short by the poll's end", i+1, d)
-		}
+	last := attempts[len(attempts)-1].Payload.(*evidence.PollAttemptData)
+	if !strings.Contains(last.Failure, "timeout") {
+		t.Fatalf("last attempt = %+v, want it cut short by the poll's end", last)
+	}
+	v := flowVerdict(t, res)
+	if v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, "exit") ||
+		!strings.Contains(v.Reason, fmt.Sprintf("attempt %d was cut short by the poll's end", last.Attempt)) {
+		t.Fatalf("verdict = %q (%s), want fail citing the command's exit, saying the last attempt was cut short", v.Verdict, v.Reason)
 	}
 	if fd := finished.Payload.(*evidence.PollFinishedData); fd.Attempts != len(attempts) {
 		t.Errorf("poll_finished = %+v after %d recorded attempts", fd, len(attempts))
+	}
+}
+
+func TestOneSlowAttemptLeavesThePollItsRemainingChances(t *testing.T) {
+	marker := t.TempDir() + "/seen"
+	root := project(t, map[string]string{"config.yaml": terminalConfig, "flows/flow.star": `"""The first attempt is slow; later ones are quick and match."""
+
+def verify(ctx, shell):
+    ctx.step("Wait")
+    poll(lambda: shell.run("if [ -f ` + marker + ` ]; then echo up; else touch ` + marker + `; sleep 0.3; echo down; fi"),
+         until = lambda r: r.stdout.strip() == "up", timeout = "500ms", interval = "10ms")
+`})
+	res := runWith(t, root, assay.RunOptions{})
+	if v := flowVerdict(t, res); v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict = %q (%s), want pass: a quick second attempt fits in the time left", v.Verdict, v.Reason)
 	}
 }

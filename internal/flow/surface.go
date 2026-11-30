@@ -114,7 +114,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	}
 
 	st := stateOf(thread)
-	timeout = st.capTimeout(timeout)
+	timeout, cappedBy := st.capTimeout(timeout)
 	recorded := map[string]any{"check": check, "timeout": timeout.String()}
 	for k, a := range goArgs {
 		recorded[k] = a
@@ -147,6 +147,9 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	// context ending is not, and is recorded as why it ended.
 	stopped := st.ctx.Err() != nil
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && !stopped
+	if timedOut && cappedBy != nil {
+		st.noteCutShort(cappedBy)
+	}
 
 	finished := &evidence.CallFinishedData{Call: seq, Detail: c.Detail()}
 	var serr *surface.Error

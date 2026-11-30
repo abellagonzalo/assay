@@ -422,23 +422,40 @@ type state struct {
 }
 
 // activePoll is a poll whose callbacks are running: the seq of its
-// poll_started, when it started and must end, and the seqs of the calls
-// its current attempt has made.
+// poll_started, when it started and must end, the seqs of the calls its
+// current attempt has made, and whether its end cut that attempt short.
 type activePoll struct {
 	seq         int64
 	start, ends time.Time
 	calls       []int64
+	cutShort    bool
 }
 
 // capTimeout gives the timeout a surface call runs with: its own, or the
 // time left before the innermost running poll must end, if that is
-// shorter. An inner poll never ends after an outer one.
-func (st *state) capTimeout(timeout time.Duration) time.Duration {
+// shorter. An inner poll never ends after an outer one. It also gives the
+// poll whose end capped the timeout, or nil.
+func (st *state) capTimeout(timeout time.Duration) (time.Duration, *activePoll) {
 	if len(st.polls) == 0 {
-		return timeout
+		return timeout, nil
 	}
-	left := time.Until(st.polls[len(st.polls)-1].ends).Round(time.Millisecond)
-	return max(min(timeout, left), time.Millisecond)
+	p := st.polls[len(st.polls)-1]
+	left := max(time.Until(p.ends).Round(time.Millisecond), time.Millisecond)
+	if left >= timeout {
+		return timeout, nil
+	}
+	return left, p
+}
+
+// noteCutShort records that a call capped by p's end timed out: the
+// current attempt of p, and of every running poll that ends when it does,
+// was cut short by its poll's end.
+func (st *state) noteCutShort(p *activePoll) {
+	for _, q := range st.polls {
+		if q.ends.Equal(p.ends) {
+			q.cutShort = true
+		}
+	}
 }
 
 // noteCall adds a call_started, seq, to the current attempt of every

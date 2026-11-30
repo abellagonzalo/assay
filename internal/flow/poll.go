@@ -36,10 +36,10 @@ const (
 	defaultPollInterval = time.Second
 )
 
-// minAttempt is the least time left a poll starts an attempt with, even
-// when its attempts so far were quicker: a call's duration varies by a few
-// milliseconds, and the calls inside a poll get its remaining time in
-// whole milliseconds.
+// minAttempt is the least time left a poll starts an attempt with, so its
+// calls never start with only the 1ms floor; the calls inside a poll get
+// its remaining time in whole milliseconds. A slow call's last attempt can
+// still be cut short by the poll's end; an exhausted poll does not cite it.
 const minAttempt = 10 * time.Millisecond
 
 // durationArg unpacks a duration given as a number of seconds (int or
@@ -66,13 +66,14 @@ func (d *durationArg) Unpack(v starlark.Value) error {
 // between attempts, for at most timeout. Each attempt is recorded as a
 // poll_attempt event; the events made during it carry its number. The
 // surface calls fn makes run with at most the poll's remaining time, and
-// the poll starts no attempt with less time left than its longest attempt
-// so far took, so its last attempt is not one cut short by its own end.
+// the poll starts an attempt only with at least minAttempt left.
 //
 // A protocol or transport failure inside fn is a non-match. A poll that
-// runs out ends the flow with fail, citing its last attempt; with
-// check=False it returns struct(matched, value, attempts) instead, as it
-// does when it matches.
+// runs out ends the flow with fail, citing its last attempt that its own
+// end did not cut short (or its last attempt, if every one was); with
+// check=False it returns struct(matched, value, attempts) instead, value
+// being that same attempt's, as it does, with the matching value, when it
+// matches.
 func pollBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var fn, until starlark.Callable
 	timeout, interval := durationArg(defaultPollTimeout), durationArg(defaultPollInterval)
@@ -94,9 +95,11 @@ type poll struct {
 // attempt is how one attempt went: what fn returned, or how it failed,
 // and whether until matched it.
 type attempt struct {
-	value   starlark.Value
-	failure string
-	matched bool
+	n        int
+	value    starlark.Value
+	failure  string
+	matched  bool
+	cutShort bool
 }
 
 func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
@@ -122,11 +125,10 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 		st.polls = st.polls[:len(st.polls)-1]
 		st.rec.Attempt = outer
 	}()
-	longest := minAttempt
+	var cited attempt // the last attempt not cut short by the poll's end
 	for n := 1; ; n++ {
 		st.rec.Attempt = n
-		active.calls = nil
-		began := time.Now()
+		active.calls, active.cutShort = nil, false
 		a, err := p.attempt(thread)
 		if err != nil {
 			st.rec.Attempt = outer
@@ -138,24 +140,30 @@ func (p *poll) run(thread *starlark.Thread) (starlark.Value, error) {
 			finish(evidence.PollError)
 			return nil, err
 		}
-		active.record(st, n, a)
+		a.n, a.cutShort = n, active.cutShort
+		active.record(st, a)
 		st.rec.Attempt = outer
-		finished.Attempts, finished.Value = n, a.short()
+		if !a.cutShort || cited.n == 0 || cited.cutShort {
+			cited = a
+		}
+		finished.Attempts, finished.Value = n, cited.short()
 
 		if a.matched {
 			finish(evidence.PollMatched)
 			return p.result(a, n), nil
 		}
-		// No attempt starts with less time left than the longest so far.
-		longest = max(longest, time.Since(began))
-		if time.Now().Add(p.interval + longest).After(active.ends) {
+		if time.Now().Add(p.interval + minAttempt).After(active.ends) {
 			finish(evidence.PollExhausted)
 			if !p.check {
-				return p.result(a, n), nil
+				return p.result(cited, n), nil
+			}
+			which := "the last attempt"
+			if cited.n != n {
+				which = fmt.Sprintf("attempt %d was cut short by the poll's end, and attempt %d", n, cited.n)
 			}
 			return nil, &callError{verdict: evidence.VerdictFail, msg: fmt.Sprintf(
-				"%s: poll exhausted: no match in %d attempts within %s; the last attempt %s",
-				where, n, p.timeout, a.describe())}
+				"%s: poll exhausted: no match in %d attempts within %s; %s %s",
+				where, n, p.timeout, which, cited.describe())}
 		}
 		select {
 		case <-st.ctx.Done():
@@ -190,12 +198,11 @@ func (p *poll) attempt(thread *starlark.Thread) (attempt, error) {
 	return attempt{value: v, matched: bool(matched)}, nil
 }
 
-// record emits the poll_attempt event for attempt n: a, and the calls it
-// made.
-func (p *activePoll) record(st *state, n int, a attempt) {
+// record emits the poll_attempt event for a, and the calls it made.
+func (p *activePoll) record(st *state, a attempt) {
 	st.rec.Emit(evidence.PollAttempt, &evidence.PollAttemptData{
 		Poll:      p.seq,
-		Attempt:   n,
+		Attempt:   a.n,
 		ElapsedMS: time.Since(p.start).Milliseconds(),
 		Matched:   a.matched,
 		Value:     a.short(),
