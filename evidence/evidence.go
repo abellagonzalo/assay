@@ -58,6 +58,9 @@ const (
 	// PreflightProblem records one problem pre-flight found before any
 	// flow started.
 	PreflightProblem Type = "preflight_problem"
+	// SecretResolved records one distinct ${…} reference pre-flight
+	// resolved for the run.
+	SecretResolved Type = "secret_resolved"
 )
 
 // Verdict is the outcome of one flow in a run.
@@ -121,6 +124,16 @@ type RunStartedData struct {
 	Flows       []string       `json:"flows"`
 	ConfigFiles []string       `json:"config_files,omitempty"`
 	Config      map[string]any `json:"config,omitempty"`
+}
+
+// SecretResolvedData is the payload of a secret_resolved event: where a
+// reference's value came from and whether it resolved. Arg is the
+// variable's name, the command's text or the file's path. The value is
+// never recorded, nor anything derived from it.
+type SecretResolvedData struct {
+	Source   string `json:"source"`
+	Arg      string `json:"arg"`
+	Resolved bool   `json:"resolved"`
 }
 
 // RunFinishedData is the payload of a run_finished event. Reason says why
@@ -372,6 +385,8 @@ func newPayload(t Type) any {
 		return &LogData{}
 	case Problem, PreflightProblem:
 		return &ProblemData{}
+	case SecretResolved:
+		return &SecretResolvedData{}
 	case CallStarted:
 		return &CallStartedData{}
 	case CallFinished:

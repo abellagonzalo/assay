@@ -22,6 +22,7 @@ import (
 
 	"github.com/abellagonzalo/assay/evidence"
 	"github.com/abellagonzalo/assay/internal/problem"
+	"github.com/abellagonzalo/assay/internal/secret"
 	"github.com/abellagonzalo/assay/surface"
 )
 
@@ -50,14 +51,37 @@ type Config struct {
 	// CallTimeout.
 	CallTimeout time.Duration
 	FlowTimeout time.Duration
+	// Secrets are the declared secrets by name.
+	Secrets map[string]*Secret
 	// Files are the config files that contributed, relative to the repo
 	// root, and Effective is what they say once merged.
 	Files     []string
 	Effective map[string]any
 
+	// secretValues holds, by environment, the raw value each secret is
+	// set to there, references and all; "" holds the top-level values. A
+	// secret without a value there is unset.
+	secretValues map[string]map[string]string
+
 	// invalidSurfaces are the surfaces left out for a problem of their
 	// own: their bindings are not undeclared.
 	invalidSurfaces []string
+}
+
+// Secret is one declared secret.
+type Secret struct {
+	Name        string
+	Description string
+}
+
+// SecretValue gives the raw value, references and all, that secret name
+// is set to in env, and whether it is set there.
+func (c *Config) SecretValue(env, name string) (string, bool) {
+	if v, ok := c.secretValues[env][name]; ok {
+		return v, v != ""
+	}
+	v, ok := c.secretValues[""][name]
+	return v, ok && v != ""
 }
 
 // Surface is one declared surface.
@@ -75,6 +99,84 @@ type Binding struct {
 	Config any
 	// Timeout is the binding's default call timeout, or 0 for the engine's.
 	Timeout time.Duration
+
+	// fields are the merged fields Config was decoded from, references
+	// and all.
+	fields map[string]any
+}
+
+// Refs says whether the binding's fields hold a ${…} reference or a $${
+// escape, so that Resolve must interpolate them.
+func (b *Binding) Refs() bool {
+	found := false
+	walkStrings(b.fields, func(s string) string {
+		found = found || secret.Has(s)
+		return s
+	})
+	return found
+}
+
+// Resolve gives the binding's config with every string in its fields
+// interpolated by interp and decoded anew. It gives the first error
+// interp gives.
+func (b *Binding) Resolve(interp func(string) (string, error)) (any, error) {
+	var first error
+	fields, _ := walkStrings(b.fields, func(s string) string {
+		if !secret.Has(s) || first != nil {
+			return s
+		}
+		v, err := interp(s)
+		if err != nil {
+			first = err
+		}
+		return v
+	}).(map[string]any)
+	if first != nil {
+		return nil, first
+	}
+	return decode(b.Surface.Type.Config, fields, false)
+}
+
+// walkStrings gives a copy of v with fn applied to every string in it.
+func walkStrings(v any, fn func(string) string) any {
+	switch v := v.(type) {
+	case string:
+		return fn(v)
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			out[k] = walkStrings(x, fn)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = walkStrings(x, fn)
+		}
+		return out
+	}
+	return v
+}
+
+// checkRefs gives an error for each string in v, under the key path at,
+// that is not a valid config string.
+func checkRefs(at string, v any) []string {
+	var out []string
+	switch v := v.(type) {
+	case string:
+		if err := secret.Check(v); err != nil {
+			out = append(out, fmt.Sprintf("%s: %v", at, err))
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			out = append(out, checkRefs(at+"."+k, v[k])...)
+		}
+	case []any:
+		for i, x := range v {
+			out = append(out, checkRefs(fmt.Sprintf("%s[%d]", at, i), x)...)
+		}
+	}
+	return out
 }
 
 type file struct {
@@ -86,8 +188,16 @@ type file struct {
 			Flow string `yaml:"flow"`
 		} `yaml:"timeouts"`
 	} `yaml:"defaults"`
-	Surfaces     map[string]map[string]any            `yaml:"surfaces"`
-	Environments map[string]map[string]map[string]any `yaml:"environments"`
+	Surfaces     map[string]map[string]any `yaml:"surfaces"`
+	Secrets      map[string]any            `yaml:"secrets"`
+	Environments map[string]environment    `yaml:"environments"`
+}
+
+// environment is one environment in a config file: its bindings, by
+// surface name, and the secrets it sets.
+type environment struct {
+	Secrets  map[string]any            `yaml:"secrets,omitempty"`
+	Bindings map[string]map[string]any `yaml:",inline"`
 }
 
 // Engine keys every surface declaration or binding may hold besides its
@@ -212,6 +322,13 @@ func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemDa
 			cfg.invalidSurfaces = append(cfg.invalidSurfaces, name)
 			continue
 		}
+		if bad := checkRefs("surfaces."+name, fieldsOf(decl)); bad != nil {
+			for _, msg := range bad {
+				l.add(relOf("surfaces", name), problem.SecretReference, 0, msg, referenceHint)
+			}
+			cfg.invalidSurfaces = append(cfg.invalidSurfaces, name)
+			continue
+		}
 		desc, _ := decl[keyDescription].(string)
 		cfg.Surfaces[name] = &Surface{Name: name, Type: t, Description: desc}
 	}
@@ -224,7 +341,7 @@ func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemDa
 	}
 	for _, env := range slices.Sorted(maps.Keys(f.Environments)) {
 		cfg.Environments[env] = map[string]*Binding{}
-		for _, name := range slices.Sorted(maps.Keys(f.Environments[env])) {
+		for _, name := range slices.Sorted(maps.Keys(f.Environments[env].Bindings)) {
 			where := fmt.Sprintf("environments.%s.%s", env, name)
 			rel := relOf("environments", env, name)
 			s, ok := cfg.Surfaces[name]
@@ -235,11 +352,17 @@ func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemDa
 				}
 				continue
 			}
-			b, err := bind(s, f.Surfaces[name], f.Environments[env][name], false)
+			if bad := checkRefs(where, f.Environments[env].Bindings[name]); bad != nil {
+				for _, msg := range bad {
+					l.add(rel, problem.SecretReference, 0, msg, referenceHint)
+				}
+				continue
+			}
+			b, err := bind(s, f.Surfaces[name], f.Environments[env].Bindings[name], false)
 			if err != nil {
 				// The config file is to blame if its binding fails alone,
 				// short of what the local file may complete.
-				if baseBinding, ok := base.f.Environments[env][name]; ok {
+				if baseBinding, ok := base.f.Environments[env].Bindings[name]; ok {
 					if _, err := bind(s, base.f.Surfaces[name], baseBinding, true); err != nil {
 						rel = base.rel
 					}
@@ -254,7 +377,84 @@ func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemDa
 			cfg.Environments[env][name] = b
 		}
 	}
+	l.loadSecrets(cfg, f, relOf)
 	return cfg, l.problems
+}
+
+// Keys a secret given as a mapping may hold.
+const keyValue = "value"
+
+// loadSecrets reads the declared secrets and the values each environment
+// sets them to into cfg. A secret is a string, its value, or a mapping
+// with an optional value and description; an empty or missing value
+// leaves it unset. An environment can set only declared secrets.
+func (l *loader) loadSecrets(cfg *Config, f file, relOf func(...string) string) {
+	cfg.Secrets = map[string]*Secret{}
+	cfg.secretValues = map[string]map[string]string{"": {}}
+	read := func(env, name string, raw any) {
+		where, keys := "secrets."+name, []string{"secrets", name}
+		if env != "" {
+			where, keys = fmt.Sprintf("environments.%s.secrets.%s", env, name), []string{"environments", env, "secrets", name}
+		}
+		rel := relOf(keys...)
+		value, desc, err := secretEntry(raw)
+		if err != nil {
+			l.add(rel, problem.ConfigKey, 0, fmt.Sprintf("%s: %v", where, err),
+				`write the value as a string, or as { value: "…", description: "…" }`)
+			return
+		}
+		if err := secret.Check(value); err != nil {
+			l.add(rel, problem.SecretReference, 0, fmt.Sprintf("%s: %v", where, err), referenceHint)
+			return
+		}
+		if env == "" {
+			cfg.Secrets[name] = &Secret{Name: name, Description: desc}
+		} else if _, declared := f.Secrets[name]; !declared {
+			l.add(rel, problem.SecretUndeclared, 0, fmt.Sprintf("%s: no secret %q is declared under secrets", where, name),
+				"declare it under secrets:, unset or with a default value, or remove it")
+			return
+		}
+		cfg.secretValues[env][name] = value
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Secrets)) {
+		read("", name, f.Secrets[name])
+	}
+	for _, env := range slices.Sorted(maps.Keys(f.Environments)) {
+		cfg.secretValues[env] = map[string]string{}
+		for _, name := range slices.Sorted(maps.Keys(f.Environments[env].Secrets)) {
+			read(env, name, f.Environments[env].Secrets[name])
+		}
+	}
+}
+
+// referenceHint says how to write a reference.
+const referenceHint = "write ${env:VAR}, ${cmd:command} or ${file:path}, or $${ for a literal ${"
+
+// secretEntry reads a secret's entry: its value and description.
+func secretEntry(raw any) (value, desc string, err error) {
+	switch raw := raw.(type) {
+	case nil:
+		return "", "", nil
+	case string:
+		return raw, "", nil
+	case map[string]any:
+		for k, v := range raw {
+			s, ok := v.(string)
+			if v != nil && !ok {
+				return "", "", fmt.Errorf("%s: want a string, got %v", k, v)
+			}
+			switch k {
+			case keyValue:
+				value = s
+			case keyDescription:
+				desc = s
+			default:
+				return "", "", fmt.Errorf("unknown key %s; a secret takes value and description", k)
+			}
+		}
+		return value, desc, nil
+	}
+	return "", "", fmt.Errorf("want a string or a mapping, got %v", raw)
 }
 
 // loader collects the problems of loading the config files.
@@ -386,13 +586,7 @@ func bind(s *Surface, decl, binding map[string]any, partial bool) (*Binding, err
 	if _, ok := binding[keyType]; ok {
 		return nil, fmt.Errorf("a binding cannot set type; the surface is %s everywhere", s.Type.Name)
 	}
-	fields := map[string]any{}
-	for k, v := range decl {
-		if k != keyType && k != keyDescription {
-			fields[k] = v
-		}
-	}
-	fields = merge(fields, binding)
+	fields := merge(fieldsOf(decl), binding)
 
 	b := &Binding{Surface: s}
 	if raw, ok := fields[keyTimeout]; ok {
@@ -408,7 +602,20 @@ func bind(s *Surface, decl, binding map[string]any, partial bool) (*Binding, err
 		return nil, err
 	}
 	b.Config = c
+	b.fields = fields
 	return b, nil
+}
+
+// fieldsOf gives a surface declaration's fields: all but its type and
+// description.
+func fieldsOf(decl map[string]any) map[string]any {
+	fields := map[string]any{}
+	for k, v := range decl {
+		if k != keyType && k != keyDescription {
+			fields[k] = v
+		}
+	}
+	return fields
 }
 
 // merge deep-merges over onto base: maps merge, everything else is replaced.

@@ -51,6 +51,9 @@ type Flow struct {
 	// Surfaces are the surfaces setup and verify declare, by parameter
 	// name, in order of first use.
 	Surfaces []string
+	// Secrets are the declared secrets it reads with ctx.secret, in order
+	// of first use.
+	Secrets []string
 	// setupParams and verifyParams are each phase's parameters after ctx.
 	setupParams, verifyParams []string
 	// steps are verify's ctx.step calls with a literal title, in source
@@ -65,35 +68,41 @@ type stepCall struct {
 	pos   syntax.Position
 }
 
+// Uses are the declared surfaces and secrets a flow uses.
+type Uses struct {
+	Surfaces, Secrets []string
+}
+
 // Load parses and compiles the flow file at path, in the repo at root,
-// and checks it statically, against the surfaces config declares and, if
-// surfaces.Env is set, an environment's bindings. It collects every
-// problem it finds instead of stopping at the first. The flow is nil when
-// any problem blocks it from running. The surfaces it gives are the
-// declared ones the flow's phases take, even when the flow is blocked, so
-// a run can still check they are reachable; there are none for a flow
+// and checks it statically, against the surfaces and secrets config
+// declares and, if surfaces.Env is set, an environment's bindings and
+// secrets. It collects every problem it finds instead of stopping at the
+// first. The flow is nil when any problem blocks it from running. The
+// uses it gives are the declared surfaces the flow's phases take and the
+// declared secrets it reads, even when the flow is blocked, so a run can
+// still check they resolve and are reachable; there are none for a flow
 // that does not parse. The error is for a file that cannot be read.
-func Load(id, root, path string, surfaces Surfaces) (*Flow, []string, []evidence.ProblemData, error) {
+func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.ProblemData, error) {
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, Uses{}, nil, err
 	}
 	file := filepath.ToSlash(rel)
 	src, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, Uses{}, nil, err
 	}
 	// Positions print relative to the repo root, as problems cite files.
 	tree, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
-		return nil, nil, parseProblems(file, src, err), nil
+		return nil, Uses{}, parseProblems(file, src, err), nil
 	}
 	c := &checker{file: file}
 	// The header is evaluated on its own copy of the syntax tree, because
 	// compiling the program resolves the tree it is given.
 	hf, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, Uses{}, nil, err
 	}
 	h := c.readHeader(hf)
 	desc, ok := docstring(tree)
@@ -124,22 +133,26 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, []string, []evidence
 	}
 	// load targets and resource paths are checked here once flows can
 	// load helpers and send resources.
-	c.checkCtxLiterals(tree)
-	uses := c.checkSchemas(tree, surfaces.Type)
+	secretDeclared := surfaces.Secret
+	if secretDeclared == nil {
+		secretDeclared = func(string) bool { return false }
+	}
+	c.checkCtxLiterals(tree, secretDeclared)
+	prims := c.checkSchemas(tree, surfaces.Type)
 	if surfaces.Env != nil {
-		c.checkEnv(surfaces.Env, declared, uses)
+		c.checkEnv(surfaces.Env, declared, prims)
 	}
 	c.checkRecursion(tree)
 	prog, err := starlark.FileProgram(tree, predeclared.Has)
 	if err != nil {
 		c.resolveProblems(err)
 	}
-	declaredNames := names(declared)
+	uses := Uses{Surfaces: names(declared), Secrets: names(c.secrets)}
 	if c.blocking() {
-		return nil, declaredNames, c.problems, nil
+		return nil, uses, c.problems, nil
 	}
-	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: declaredNames,
-		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(tree, verifyPhase), prog: prog}, declaredNames, c.problems, nil
+	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: uses.Surfaces, Secrets: uses.Secrets,
+		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(tree, verifyPhase), prog: prog}, uses, c.problems, nil
 }
 
 // stepCalls finds the ctx.step calls with a literal title in a phase's
@@ -270,10 +283,11 @@ type Result struct {
 
 // Run executes the flow, recording its phases, steps, calls and
 // expectations, then runs its cleanups whatever the verdict. surfaces
-// holds an opened surface for each name in fl.Surfaces. The flow's uids
-// and random choices derive from runID.
-func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface) Result {
-	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID)}
+// holds an opened surface for each name in fl.Surfaces, and secrets the
+// value of each secret in fl.Secrets. The flow's uids and random choices
+// derive from runID.
+func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface, secrets map[string]string) Result {
+	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets}
 	var res Result
 	res.Verdict, res.Reason, res.Kind = fl.runPhases(st, surfaces)
 
@@ -409,6 +423,8 @@ type state struct {
 	file string // the flow file, relative to the repo root
 	// identity mints the flow's uids and makes its random choices.
 	identity *identity
+	// secrets are the values of the secrets the flow reads.
+	secrets map[string]string
 	// inStep says a step is open; stepPos is where the latest titled step
 	// was opened.
 	inStep    bool

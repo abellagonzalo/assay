@@ -31,6 +31,8 @@ const (
 	BindingInvalid     Code = "binding_invalid"
 	BindingUndeclared  Code = "binding_undeclared"
 	DefaultEnvironment Code = "default_environment"
+	SecretReference    Code = "secret_reference"
+	SecretUndeclared   Code = "secret_undeclared"
 
 	// Python constructs Starlark lacks.
 	PythonFString   Code = "python_fstring"
@@ -66,6 +68,7 @@ const (
 	DataInSetup       Code = "data_in_setup"
 	UndeclaredSurface Code = "undeclared_surface"
 	DataSurface       Code = "data_surface"
+	SecretsSurface    Code = "secrets_surface"
 	UIDPrefix         Code = "uid_prefix"
 	FlowcodeCollision Code = "flowcode_collision"
 	FlowUnreadable    Code = "flow_unreadable"
@@ -89,15 +92,20 @@ const (
 	DuplicateParam   Code = "duplicate_param"
 	UnknownAttribute Code = "unknown_attribute"
 	SecretNotLiteral Code = "secret_not_literal"
+	UnknownSecret    Code = "unknown_secret"
 
 	// The selected environment, checked by check --env and pre-flight.
 	NoEnvironment        Code = "no_environment"
 	UnknownEnvironment   Code = "unknown_environment"
 	UnboundSurface       Code = "unbound_surface"
+	UnsetSecret          Code = "unset_secret"
 	PrimitiveUnavailable Code = "primitive_unavailable"
 
 	// The environment a run would use, which check without --env did not check.
 	EnvironmentNotChecked Code = "environment_not_checked"
+
+	// Secret references, resolved by pre-flight.
+	SecretUnresolved Code = "secret_unresolved"
 
 	// Reachability, checked by pre-flight.
 	SurfaceUnreachable Code = "surface_unreachable"
@@ -123,6 +131,8 @@ var Registry = []Info{
 	{BindingInvalid, e, "an environment's binding of a surface does not fit the surface's type, or sets its type"},
 	{BindingUndeclared, e, "an environment binds a surface that is not declared under surfaces"},
 	{DefaultEnvironment, e, "defaults.environment names no environment"},
+	{SecretReference, e, "a config string holds a ${…} that does not close, names no source or an unknown one, or has no argument"},
+	{SecretUndeclared, e, "an environment sets a secret that is not declared under secrets"},
 	{PythonFString, e, "an f-string, which Starlark lacks; format with % or .format()"},
 	{PythonWith, e, "a with statement, which Starlark lacks; register cleanup with ctx.defer"},
 	{PythonTry, e, "try/except, which Starlark lacks; pass check=False and inspect the result"},
@@ -151,6 +161,7 @@ var Registry = []Info{
 	{DataInSetup, e, "setup takes data, which only verify receives"},
 	{UndeclaredSurface, e, "a phase parameter names no surface declared in config"},
 	{DataSurface, e, "a surface is named data, which is reserved for what setup returns"},
+	{SecretsSurface, e, "a surface is named secrets, which is reserved for the secrets an environment sets"},
 	{UIDPrefix, e, "a literal ctx.uid prefix that is not [a-z][a-z0-9]{0,11}"},
 	{FlowcodeCollision, e, "two flows share a flowcode, so their uids would not map back to one flow"},
 	{FlowUnreadable, e, "a selected flow file cannot be read"},
@@ -170,11 +181,14 @@ var Registry = []Info{
 	{DuplicateParam, e, "a parameter passed both positionally and by name"},
 	{UnknownAttribute, e, "an attribute names no field or method of the result object"},
 	{SecretNotLiteral, e, "ctx.secret takes a string literal, so the secrets a flow needs are known before it runs"},
+	{UnknownSecret, e, "ctx.secret names no secret declared under secrets"},
 	{NoEnvironment, e, "the config has environments, but the run selects none"},
 	{UnknownEnvironment, e, "the selected environment is not in config"},
 	{UnboundSurface, w, "the environment does not bind a surface the flow uses, so a run there skips the flow"},
+	{UnsetSecret, w, "the environment does not set a secret the flow reads, so a run there skips the flow"},
 	{PrimitiveUnavailable, e, "a primitive the flow calls cannot be used with the environment's binding, e.g. a write on a read-only one"},
 	{EnvironmentNotChecked, h, "check ran without --env while ASSAY_ENV or defaults.environment names an environment, which it did not check"},
+	{SecretUnresolved, e, "a ${env:}, ${cmd:} or ${file:} reference the run needs did not resolve: the variable is unset or empty, the command failed, printed nothing or timed out, or the file is missing or empty"},
 	{SurfaceUnreachable, e, "a surface the selected flows use could not be opened, or did not answer its reachability check"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},
 }

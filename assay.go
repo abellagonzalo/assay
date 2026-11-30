@@ -366,7 +366,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{Schema: evidence.SchemaVersion, RunID: runID, Env: env, Flows: ids,
 		ConfigFiles: p.cfg.Files, Config: p.cfg.Effective})
 
-	pf := p.preflight(ctx, env, envProblem, ids, all)
+	pf := p.preflight(ctx, rec, env, envProblem, ids, all)
 	defer pf.close()
 	for _, pr := range pf.problems {
 		rec.Emit(evidence.PreflightProblem, &pr)
@@ -393,7 +393,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		v := FlowVerdict{ID: f.ID}
 		if res.Outcome == OutcomeAborted {
 			v.Verdict, v.Reason = VerdictSkipped, "run aborted: "+res.Reason
-		} else if surfaces, skipped := pf.forFlow(f, env); skipped != nil {
+		} else if surfaces, secrets, skipped := pf.forFlow(f, env); skipped != nil {
 			v = *skipped
 		} else {
 			limit := f.Timeout
@@ -407,7 +407,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 				limit = DefaultFlowTimeout
 			}
 			flowCtx, cancel := context.WithTimeoutCause(ctx, limit, &flow.Timeout{Scope: flow.ScopeFlow, Limit: limit})
-			r := f.Run(flowCtx, rec, runID, surfaces)
+			r := f.Run(flowCtx, rec, runID, surfaces, secrets)
 			cancel()
 			v.Verdict, v.Reason, v.Kind = r.Verdict, r.Reason, r.Kind
 			for _, fd := range r.Findings {
@@ -514,25 +514,36 @@ func (p *Project) resolve(selected []string) (ids, all []string, err error) {
 // checkFlows loads the flows ids, among all the project's flows, and
 // gives every problem the static check finds in them, checking them
 // against env too when it is set. Only flows without blocking problems
-// are returned, but used names the declared surfaces of every flow that
-// parses, blocked or not, once each in the order they are first used.
-func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow, used []string, problems Problems, err error) {
-	surfaces := flow.Surfaces{Type: func(name string) *surface.Type {
-		s, ok := p.cfg.Surfaces[name]
-		if !ok || name == dataSurface {
-			return nil
-		}
-		return s.Type
-	}}
+// are returned, but used names the declared surfaces and secrets of every
+// flow that parses, blocked or not, once each in the order they are first
+// used.
+func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow, used flow.Uses, problems Problems, err error) {
+	surfaces := flow.Surfaces{
+		Type: func(name string) *surface.Type {
+			s, ok := p.cfg.Surfaces[name]
+			if !ok || name == dataSurface {
+				return nil
+			}
+			return s.Type
+		},
+		Secret: func(name string) bool { return p.cfg.Secrets[name] != nil },
+	}
 	if env != "" {
 		if bindings, ok := p.cfg.Environments[env]; ok {
-			surfaces.Env = &flow.Env{Name: env, Binding: func(name string) (any, bool) {
-				b, ok := bindings[name]
-				if !ok {
-					return nil, false
-				}
-				return b.Config, true
-			}}
+			surfaces.Env = &flow.Env{
+				Name: env,
+				Binding: func(name string) (any, bool) {
+					b, ok := bindings[name]
+					if !ok {
+						return nil, false
+					}
+					return b.Config, true
+				},
+				Secret: func(name string) bool {
+					_, set := p.cfg.SecretValue(env, name)
+					return set
+				},
+			}
 		} else {
 			hint := "add it under environments: in .assay/config.yaml; no environment is configured yet"
 			if len(p.cfg.Environments) > 0 {
@@ -545,15 +556,20 @@ func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow,
 	for _, id := range ids {
 		f, declared, found, err := flow.Load(id, p.root, p.flowPath(id), surfaces)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, flow.Uses{}, nil, err
 		}
 		problems = append(problems, found...)
 		if f != nil {
 			flows = append(flows, f)
 		}
-		for _, name := range declared {
-			if !slices.Contains(used, name) {
-				used = append(used, name)
+		for _, name := range declared.Surfaces {
+			if !slices.Contains(used.Surfaces, name) {
+				used.Surfaces = append(used.Surfaces, name)
+			}
+		}
+		for _, name := range declared.Secrets {
+			if !slices.Contains(used.Secrets, name) {
+				used.Secrets = append(used.Secrets, name)
 			}
 		}
 	}
@@ -570,11 +586,19 @@ func (p *Project) configProblems() Problems {
 			fmt.Sprintf("a surface is named %q, but verify's data parameter is reserved for what setup returns", dataSurface),
 			"rename the surface under surfaces: and in every environment"))
 	}
+	if _, ok := p.cfg.Surfaces[secretsKey]; ok {
+		problems = append(problems, problem.New(problem.SecretsSurface, p.configFile(), syntax.Position{},
+			fmt.Sprintf("a surface is named %q, but an environment's %s: key holds the secrets it sets", secretsKey, secretsKey),
+			"rename the surface under surfaces: and in every environment"))
+	}
 	return problems
 }
 
-// dataSurface is the reserved name no surface may have.
-const dataSurface = "data"
+// dataSurface and secretsKey are the reserved names no surface may have.
+const (
+	dataSurface = "data"
+	secretsKey  = "secrets"
+)
 
 func (p *Project) configFile() string {
 	return filepath.ToSlash(filepath.Join(DirName, config.FileName))

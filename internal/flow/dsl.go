@@ -76,7 +76,7 @@ func (c *ctxValue) Freeze()               {}
 func (c *ctxValue) Truth() starlark.Bool  { return starlark.True }
 func (c *ctxValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ctx") }
 func (c *ctxValue) AttrNames() []string {
-	return []string{"defer", "log", "now", "random", "run_id", "step", "uid"}
+	return []string{"defer", "log", "now", "random", "run_id", "secret", "step", "uid"}
 }
 
 func (c *ctxValue) Attr(name string) (starlark.Value, error) {
@@ -95,8 +95,26 @@ func (c *ctxValue) Attr(name string) (starlark.Value, error) {
 		return &randomValue{rng: c.st.identity.rng}, nil
 	case "now":
 		return starlark.NewBuiltin("ctx.now", c.now), nil
+	case "secret":
+		return starlark.NewBuiltin("ctx.secret", c.secret), nil
 	}
 	return nil, nil
+}
+
+// secret gives the value of a declared secret the flow names with a
+// literal, as a plain string.
+func (c *ctxValue) secret(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var name string
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "name", &name); err != nil {
+		return nil, err
+	}
+	v, ok := c.st.secrets[name]
+	if !ok {
+		// The static check lets through only literal, declared names, which
+		// pre-flight resolves; anything else is a name it never saw.
+		return nil, fmt.Errorf("%s: secret %q was not resolved for this flow; name a declared secret with a string literal", b.Name(), name)
+	}
+	return starlark.String(v), nil
 }
 
 // log records a note, and optional data, in the current step. It never

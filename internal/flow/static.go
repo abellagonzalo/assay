@@ -19,6 +19,9 @@ import (
 type checker struct {
 	file     string
 	problems []evidence.ProblemData
+	// secrets are the declared secrets the flow names in ctx.secret, in
+	// order of first use, each with where it is first named.
+	secrets []param
 }
 
 func (c *checker) add(code problem.Code, pos syntax.Position, msg, hint string) {
@@ -70,9 +73,9 @@ func (c *checker) checkFunctions(f *syntax.File) {
 // checkCtxLiterals checks the ctx calls whose argument must be a literal
 // for the check to know it: every ctx.uid prefix that is a string literal
 // against the uid prefix format, and every ctx.secret name, which must be
-// a string literal. ctx is whatever a function names its first parameter,
-// as phases and helpers take ctx first.
-func (c *checker) checkCtxLiterals(f *syntax.File) {
+// a string literal naming a declared secret. ctx is whatever a function
+// names its first parameter, as phases and helpers take ctx first.
+func (c *checker) checkCtxLiterals(f *syntax.File, declared func(string) bool) {
 	seen := map[syntax.Position]bool{}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		def, ok := n.(*syntax.DefStmt)
@@ -100,9 +103,18 @@ func (c *checker) checkCtxLiterals(f *syntax.File) {
 					}
 				case "secret":
 					arg := firstArg(call, "name")
-					if arg == nil || stringLiteral(arg) != nil {
-						// A literal name is checked against secrets: here once
-						// the config declares secrets.
+					if arg == nil {
+						return true
+					}
+					if lit := stringLiteral(arg); lit != nil {
+						name := lit.Value.(string)
+						switch {
+						case !declared(name):
+							c.add(problem.UnknownSecret, lit.TokenPos, fmt.Sprintf("no secret %q is declared in config", name),
+								"declare it under secrets: in .assay/config.yaml, or name one of the declared secrets")
+						case !slices.ContainsFunc(c.secrets, func(p param) bool { return p.name == name }):
+							c.secrets = append(c.secrets, param{name, lit.TokenPos})
+						}
 						return true
 					}
 					start, _ := arg.Span()

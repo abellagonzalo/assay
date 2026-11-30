@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/abellagonzalo/assay/internal/flow"
+	"github.com/abellagonzalo/assay/internal/secret"
 	"github.com/abellagonzalo/assay/surface"
 )
 
@@ -21,4 +22,12 @@ func AddSurfaceType(tb interface{ Cleanup(func()) }, t *surface.Type) {
 	saved := builtinTypes
 	builtinTypes = append(slices.Clone(builtinTypes), t)
 	tb.Cleanup(func() { builtinTypes = saved })
+}
+
+// SetCmdTimeout sets the timeout of ${cmd:} references for a test and
+// restores the default when it ends.
+func SetCmdTimeout(t interface{ Cleanup(func()) }, d time.Duration) {
+	saved := secret.CmdTimeout
+	secret.CmdTimeout = d
+	t.Cleanup(func() { secret.CmdTimeout = saved })
 }

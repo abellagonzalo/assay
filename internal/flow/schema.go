@@ -17,6 +17,8 @@ type Surfaces struct {
 	// Type gives the type of the surface declared by name, or nil when no
 	// usable surface is declared by that name.
 	Type func(name string) *surface.Type
+	// Secret says whether a secret is declared by name.
+	Secret func(name string) bool
 	// Env, if set, also checks the flow against one environment's
 	// bindings.
 	Env *Env
@@ -28,6 +30,8 @@ type Env struct {
 	// Binding gives the decoded config of the environment's binding of a
 	// surface, and whether it binds the surface at all.
 	Binding func(surface string) (cfg any, ok bool)
+	// Secret says whether the environment sets a declared secret.
+	Secret func(name string) bool
 }
 
 // timeoutParam is the engine's timeout= on every primitive.
@@ -853,9 +857,16 @@ func paramIdent(p syntax.Expr) *syntax.Ident {
 	return nil
 }
 
-// checkEnv checks the flow against env: each surface it uses is bound
-// there, and each primitive it calls can be used with its binding.
+// checkEnv checks the flow against env: each secret it reads is set
+// there, each surface it uses is bound there, and each primitive it calls can be used with its binding.
 func (c *checker) checkEnv(env *Env, surfaces []param, uses []primitiveUse) {
+	for _, s := range c.secrets {
+		if !env.Secret(s.name) {
+			c.add(problem.UnsetSecret, s.pos,
+				fmt.Sprintf("secret %s is not set in environment %s, so a run there skips this flow", s.name, env.Name),
+				fmt.Sprintf("set it under secrets: or environments.%s.secrets in .assay/config.yaml, if the flow should run there", env.Name))
+		}
+	}
 	for _, s := range surfaces {
 		if _, ok := env.Binding(s.name); !ok {
 			c.add(problem.UnboundSurface, s.pos,
