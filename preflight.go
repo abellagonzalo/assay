@@ -31,8 +31,9 @@ type preflightResult struct {
 //  5. the flows pass the static check, against env's bindings and for
 //     flowcode collisions;
 //  6. transports come up, which is a no-op until there are transports;
-//  7. every surface the loaded flows use that env binds is opened and
-//     answers its Ping.
+//  7. every surface the selected flows use that env binds is opened and
+//     answers its Ping, including the surfaces of a flow the static check
+//     blocked, so their problems show in the same run.
 //
 // Only the surfaces of the selected flows are opened. The caller closes
 // what preflight opened, whatever the problems. A flow file that cannot
@@ -46,7 +47,7 @@ func (p *Project) preflight(ctx context.Context, env string, envProblem *Problem
 	if envProblem != nil {
 		pf.problems = append(pf.problems, *envProblem)
 	}
-	flows, problems, err := p.checkFlows(ids, all, env)
+	flows, used, problems, err := p.checkFlows(ids, all, env)
 	if err != nil {
 		pf.problems = append(pf.problems, problem.New(problem.FlowUnreadable, "", syntax.Position{}, err.Error(),
 			"check that the flow files under .assay/flows/ can be read"))
@@ -54,38 +55,34 @@ func (p *Project) preflight(ctx context.Context, env string, envProblem *Problem
 	}
 	pf.flows = flows
 	pf.problems = append(pf.problems, problems...)
-	pf.problems = append(pf.problems, p.reach(ctx, env, flows, pf.surfaces)...)
+	pf.problems = append(pf.problems, p.reach(ctx, env, used, pf.surfaces)...)
 	return pf
 }
 
-// reach opens and pings, for the run, every surface the flows use that
-// env binds, adding each to opened, and gives a problem for each that
-// cannot be opened or does not answer. A run cut short meanwhile gets no
+// reach opens and pings, for the run, every surface in used that env
+// binds, adding each to opened, and gives a problem for each that cannot
+// be opened or does not answer. used must name each surface once. A run cut short meanwhile gets no
 // problems: a Ping it cancelled says nothing about the environment.
-func (p *Project) reach(ctx context.Context, env string, flows []*flow.Flow, opened map[string]*flow.Surface) Problems {
+func (p *Project) reach(ctx context.Context, env string, used []string, opened map[string]*flow.Surface) Problems {
 	bindings := p.cfg.Environments[env]
-	tried := map[string]bool{}
 	var problems Problems
-	for _, f := range flows {
-		for _, name := range f.Surfaces {
-			b, bound := bindings[name]
-			if !bound || tried[name] {
-				continue
-			}
-			tried[name] = true
-			if ctx.Err() != nil {
-				return nil
-			}
-			t := b.Surface.Type
-			inst, err := t.Open(ctx, surface.Binding{Surface: name, Root: p.root, Config: b.Config})
-			if err != nil {
-				problems = append(problems, unreachable(p.configFile(), env, name, t, "could not be opened", err))
-				continue
-			}
-			opened[name] = &flow.Surface{Name: name, Type: t, Config: b.Config, Instance: inst, Timeout: b.Timeout}
-			if err := inst.Ping(ctx); err != nil {
-				problems = append(problems, unreachable(p.configFile(), env, name, t, "is not reachable", err))
-			}
+	for _, name := range used {
+		b, bound := bindings[name]
+		if !bound {
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		t := b.Surface.Type
+		inst, err := t.Open(ctx, surface.Binding{Surface: name, Root: p.root, Config: b.Config})
+		if err != nil {
+			problems = append(problems, unreachable(p.configFile(), env, name, t, "could not be opened", err))
+			continue
+		}
+		opened[name] = &flow.Surface{Name: name, Type: t, Config: b.Config, Instance: inst, Timeout: b.Timeout}
+		if err := inst.Ping(ctx); err != nil {
+			problems = append(problems, unreachable(p.configFile(), env, name, t, "is not reachable", err))
 		}
 	}
 	if ctx.Err() != nil {

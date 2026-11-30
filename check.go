@@ -78,7 +78,7 @@ func (p *Project) Check(ctx context.Context, opts CheckOptions) (Problems, error
 	if p.cfgBroken {
 		return problems, nil
 	}
-	_, found, err := p.checkFlows(ids, all, opts.Env)
+	_, _, found, err := p.checkFlows(ids, all, opts.Env)
 	if err != nil {
 		return nil, err
 	}

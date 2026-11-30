@@ -509,9 +509,9 @@ func (p *Project) resolve(selected []string) (ids, all []string, err error) {
 // checkFlows loads the flows ids, among all the project's flows, and
 // gives every problem the static check finds in them, checking them
 // against env too when it is set. Only flows without blocking problems
-// are returned.
-func (p *Project) checkFlows(ids, all []string, env string) ([]*flow.Flow, Problems, error) {
-	var problems Problems
+// are returned, but used names the declared surfaces of every flow that
+// parses, blocked or not, once each in the order they are first used.
+func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow, used []string, problems Problems, err error) {
 	surfaces := flow.Surfaces{Type: func(name string) *surface.Type {
 		s, ok := p.cfg.Surfaces[name]
 		if !ok || name == dataSurface {
@@ -537,19 +537,23 @@ func (p *Project) checkFlows(ids, all []string, env string) ([]*flow.Flow, Probl
 				fmt.Sprintf("there is no environment %q", env), hint))
 		}
 	}
-	var flows []*flow.Flow
 	for _, id := range ids {
-		f, found, err := flow.Load(id, p.root, p.flowPath(id), surfaces)
+		f, declared, found, err := flow.Load(id, p.root, p.flowPath(id), surfaces)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		problems = append(problems, found...)
 		if f != nil {
 			flows = append(flows, f)
 		}
+		for _, name := range declared {
+			if !slices.Contains(used, name) {
+				used = append(used, name)
+			}
+		}
 	}
 	problems = append(problems, p.flowcodeCollisions(all, ids)...)
-	return flows, problems, nil
+	return flows, used, problems, nil
 }
 
 // configProblems gives the problems in the config file, including a

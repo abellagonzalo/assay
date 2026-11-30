@@ -69,41 +69,43 @@ type stepCall struct {
 // and checks it statically, against the surfaces config declares and, if
 // surfaces.Env is set, an environment's bindings. It collects every
 // problem it finds instead of stopping at the first. The flow is nil when
-// any problem blocks it from running. The error is for a file that cannot
-// be read.
-func Load(id, root, path string, surfaces Surfaces) (*Flow, []evidence.ProblemData, error) {
+// any problem blocks it from running. The surfaces it gives are the
+// declared ones the flow's phases take, even when the flow is blocked, so
+// a run can still check they are reachable; there are none for a flow
+// that does not parse. The error is for a file that cannot be read.
+func Load(id, root, path string, surfaces Surfaces) (*Flow, []string, []evidence.ProblemData, error) {
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	file := filepath.ToSlash(rel)
 	src, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Positions print relative to the repo root, as problems cite files.
-	f, err := fileOptions.Parse(file, src, 0)
+	tree, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
-		return nil, parseProblems(file, src, err), nil
+		return nil, nil, parseProblems(file, src, err), nil
 	}
 	c := &checker{file: file}
 	// The header is evaluated on its own copy of the syntax tree, because
 	// compiling the program resolves the tree it is given.
 	hf, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	h := c.readHeader(hf)
-	desc, ok := docstring(f)
+	desc, ok := docstring(tree)
 	if !ok {
 		c.add(problem.MissingDocstring, syntax.MakePosition(&file, 1, 1),
 			fmt.Sprintf("flow %s has no module docstring", id),
 			`start the file with a """…""" string that describes what the flow checks`)
 	}
-	c.checkFunctions(f)
-	setup := c.phaseParams(f, setupPhase)
-	verify := c.phaseParams(f, verifyPhase)
-	var used []param
+	c.checkFunctions(tree)
+	setup := c.phaseParams(tree, setupPhase)
+	verify := c.phaseParams(tree, verifyPhase)
+	var declared []param
 	seen := map[string]bool{}
 	for _, params := range [][]param{setup, verify} {
 		for _, p := range params {
@@ -112,7 +114,7 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, []evidence.ProblemDa
 			}
 			seen[p.name] = true
 			if surfaces.Type(p.name) != nil {
-				used = append(used, p)
+				declared = append(declared, p)
 			} else {
 				c.add(problem.UndeclaredSurface, p.pos,
 					fmt.Sprintf("phase parameter %q names no surface declared in config", p.name),
@@ -122,21 +124,22 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, []evidence.ProblemDa
 	}
 	// load targets and resource paths are checked here once flows can
 	// load helpers and send resources.
-	c.checkCtxLiterals(f)
-	uses := c.checkSchemas(f, surfaces.Type)
+	c.checkCtxLiterals(tree)
+	uses := c.checkSchemas(tree, surfaces.Type)
 	if surfaces.Env != nil {
-		c.checkEnv(surfaces.Env, used, uses)
+		c.checkEnv(surfaces.Env, declared, uses)
 	}
-	c.checkRecursion(f)
-	prog, err := starlark.FileProgram(f, predeclared.Has)
+	c.checkRecursion(tree)
+	prog, err := starlark.FileProgram(tree, predeclared.Has)
 	if err != nil {
 		c.resolveProblems(err)
 	}
+	declaredNames := names(declared)
 	if c.blocking() {
-		return nil, c.problems, nil
+		return nil, declaredNames, c.problems, nil
 	}
-	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: names(used),
-		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(f, verifyPhase), prog: prog}, c.problems, nil
+	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: declaredNames,
+		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(tree, verifyPhase), prog: prog}, declaredNames, c.problems, nil
 }
 
 // stepCalls finds the ctx.step calls with a literal title in a phase's

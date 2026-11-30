@@ -51,7 +51,7 @@ def verify(ctx, q):
 		},
 		Env: &flow.Env{Name: "dev", Binding: func(string) (any, bool) { return "paused", true }},
 	}
-	_, problems, err := flow.Load("f", root, path, surfaces)
+	_, _, problems, err := flow.Load("f", root, path, surfaces)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -287,3 +287,22 @@ func TestSelectingByIDIgnoresAnUnrelatedBrokenFlow(t *testing.T) {
 		t.Errorf("outcome %q, flows %+v; want smoke to pass", res.Outcome, res.Flows)
 	}
 }
+
+func TestPreflightReachesTheSurfacesOfAFlowWithAStaticProblem(t *testing.T) {
+	p := newProbe(t)
+	root := project(t, map[string]string{
+		"config.yaml":         fmt.Sprintf(probeConfigYAML, true),
+		"flows/nodoc.star":    "def verify(ctx, b):\n    pass\n",
+		"flows/unparsed.star": "def verify(ctx, a:\n",
+	})
+
+	res := runPreflight(t, root, assay.RunOptions{})
+
+	want := []string{"missing_docstring", "syntax_error", "surface_unreachable"}
+	if got := preflightCodes(t, res.RunDir); !slices.Equal(got, want) {
+		t.Errorf("preflight problems = %q, want %q", got, want)
+	}
+	if !slices.Equal(p.opened, []string{"b"}) {
+		t.Errorf("opened %q, want only b: a flow that does not parse uses no surface", p.opened)
+	}
+}
