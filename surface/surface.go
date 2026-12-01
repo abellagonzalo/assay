@@ -139,16 +139,41 @@ type Value struct {
 
 // Call is one call of a primitive.
 type Call struct {
-	ctx      context.Context
-	instance Instance
-	args     map[string]any
-	detail   map[string]any
+	ctx       context.Context
+	instance  Instance
+	args      map[string]any
+	detail    map[string]any
+	redaction Redaction
+}
+
+// Redaction is how a call reaches the run's redaction: Register registers
+// a value, and Sensitive says whether a header name or a JSON or form key
+// is sensitive. Either may be nil.
+type Redaction struct {
+	Register  func(value string)
+	Sensitive func(name string) bool
 }
 
 // NewCall makes a call. The engine makes calls; surface types only receive
 // them.
-func NewCall(ctx context.Context, instance Instance, args map[string]any) *Call {
-	return &Call{ctx: ctx, instance: instance, args: args}
+func NewCall(ctx context.Context, instance Instance, args map[string]any, redaction Redaction) *Call {
+	return &Call{ctx: ctx, instance: instance, args: args, redaction: redaction}
+}
+
+// Redact registers a value found at run time, such as a token a call
+// received or will send, so that no evidence written after the call
+// holds it. Redaction is best-effort: a value under 6 bytes is not
+// redacted.
+func (c *Call) Redact(value string) {
+	if c.redaction.Register != nil {
+		c.redaction.Register(value)
+	}
+}
+
+// Sensitive says whether the run redacts the value under a header name,
+// or a JSON or form key, called name, whatever the value.
+func (c *Call) Sensitive(name string) bool {
+	return c.redaction.Sensitive != nil && c.redaction.Sensitive(name)
 }
 
 // Context carries the call's deadline (its timeout=) and cancellation.

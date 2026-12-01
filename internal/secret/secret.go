@@ -137,6 +137,8 @@ type Resolver struct {
 	OnResolve func(ref Ref, err error)
 
 	done map[Ref]result
+	// order lists the references resolved, in the order they were.
+	order []Ref
 	// Failed lists the references that did not resolve, in the order they
 	// were first resolved.
 	Failed []Failure
@@ -202,6 +204,7 @@ func (r *Resolver) resolve(ctx context.Context, ref Ref) (string, error) {
 		r.done = map[Ref]result{}
 	}
 	r.done[ref] = result{v, err}
+	r.order = append(r.order, ref)
 	if err != nil {
 		r.Failed = append(r.Failed, Failure{Ref: ref, Err: err})
 	}
@@ -209,6 +212,24 @@ func (r *Resolver) resolve(ctx context.Context, ref Ref) (string, error) {
 		r.OnResolve(ref, err)
 	}
 	return v, err
+}
+
+// Resolved is a reference that resolved, and its value.
+type Resolved struct {
+	Ref   Ref
+	Value string
+}
+
+// Resolved gives the references that resolved, with their values, in the
+// order they were first resolved.
+func (r *Resolver) Resolved() []Resolved {
+	var out []Resolved
+	for _, ref := range r.order {
+		if res := r.done[ref]; res.err == nil {
+			out = append(out, Resolved{Ref: ref, Value: res.value})
+		}
+	}
+	return out
 }
 
 func fromEnv(name string) (string, error) {

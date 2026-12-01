@@ -53,6 +53,11 @@ type Config struct {
 	FlowTimeout time.Duration
 	// Secrets are the declared secrets by name.
 	Secrets map[string]*Secret
+	// RedactHeaders and RedactKeys are redact.headers and redact.keys: the
+	// header names and the JSON and form keys whose values are redacted,
+	// on top of the engine's own.
+	RedactHeaders []string
+	RedactKeys    []string
 	// Files are the config files that contributed, relative to the repo
 	// root, and Effective is what they say once merged.
 	Files     []string
@@ -122,11 +127,13 @@ func (b *Binding) Refs() bool {
 func (b *Binding) Resolve(interp func(string) (string, error)) (any, error) {
 	var first error
 	fields, _ := walkStrings(b.fields, func(s string) string {
-		if !secret.Has(s) || first != nil {
+		// Every reference is resolved, also after one fails, so that each
+		// failure is reported and each value is known to redaction.
+		if !secret.Has(s) {
 			return s
 		}
 		v, err := interp(s)
-		if err != nil {
+		if err != nil && first == nil {
 			first = err
 		}
 		return v
@@ -188,9 +195,13 @@ type file struct {
 			Flow string `yaml:"flow"`
 		} `yaml:"timeouts"`
 	} `yaml:"defaults"`
-	Surfaces     map[string]map[string]any `yaml:"surfaces"`
-	Secrets      map[string]any            `yaml:"secrets"`
-	Environments map[string]environment    `yaml:"environments"`
+	Surfaces map[string]map[string]any `yaml:"surfaces"`
+	Secrets  map[string]any            `yaml:"secrets"`
+	Redact   struct {
+		Headers []string `yaml:"headers"`
+		Keys    []string `yaml:"keys"`
+	} `yaml:"redact"`
+	Environments map[string]environment `yaml:"environments"`
 }
 
 // environment is one environment in a config file: its bindings, by
@@ -279,6 +290,7 @@ func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemDa
 		}
 	}
 	cfg.DefaultEnvironment = f.Defaults.Environment
+	cfg.RedactHeaders, cfg.RedactKeys = f.Redact.Headers, f.Redact.Keys
 	for _, t := range []struct {
 		key string
 		raw string

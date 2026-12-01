@@ -20,6 +20,7 @@ import (
 
 	"github.com/abellagonzalo/assay/evidence"
 	"github.com/abellagonzalo/assay/internal/payload"
+	"github.com/abellagonzalo/assay/internal/redact"
 )
 
 // TextLimit is the longest text an event holds; longer text, and any
@@ -35,19 +36,24 @@ type Recorder struct {
 	onEvent func(evidence.Event)
 	err     error
 
+	// Redactor redacts every event before it is written, and so every
+	// artifact stored from it.
+	Redactor *redact.Redactor
+
 	// Current context, stamped on every event.
 	Flow, Phase, Step string
 	Attempt           int
 }
 
 // Create creates events.jsonl in runDir. onEvent, if not nil, sees each event
-// after it is written.
-func Create(runDir string, onEvent func(evidence.Event)) (*Recorder, error) {
+// after it is written. Every event is redacted by redactor before it is
+// written.
+func Create(runDir string, redactor *redact.Redactor, onEvent func(evidence.Event)) (*Recorder, error) {
 	f, err := os.OpenFile(filepath.Join(runDir, evidence.EventsFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	return &Recorder{dir: runDir, f: f, onEvent: onEvent}, nil
+	return &Recorder{dir: runDir, f: f, onEvent: onEvent, Redactor: redactor}, nil
 }
 
 // Emit records an event of type t with the current context and returns its
@@ -69,6 +75,7 @@ func (r *Recorder) write(e evidence.Event) int64 {
 	e.Seq = r.seq
 	e.TS = time.Now().UTC()
 	e.Flow, e.Phase, e.Step, e.Attempt = r.Flow, r.Phase, r.Step, r.Attempt
+	e = r.Redactor.Value(e).(evidence.Event)
 	e.Payload = r.externalize(e.Payload)
 	line, err := json.Marshal(e)
 	if err == nil {

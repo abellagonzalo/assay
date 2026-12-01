@@ -10,6 +10,7 @@ import (
 	"github.com/abellagonzalo/assay/internal/flow"
 	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
+	"github.com/abellagonzalo/assay/internal/redact"
 	"github.com/abellagonzalo/assay/internal/secret"
 	"github.com/abellagonzalo/assay/surface"
 )
@@ -110,10 +111,31 @@ func (p *Project) resolveRefs(ctx context.Context, rec *record.Recorder, env str
 			pf.secrets[name] = v
 		}
 	}
-	if ctx.Err() != nil {
-		return nil
-	}
 	var problems Problems
+	// Each value is registered for redaction before anything that may
+	// hold it, such as a failed command's stderr, is recorded: named
+	// secrets first, so that a secret that is a reference counts under
+	// its name.
+	short := map[string]bool{}
+	register := func(label, what, value string) {
+		if !rec.Redactor.Add(label, value) && !short[value] {
+			short[value] = true
+			problems = append(problems, problem.New(problem.SecretTooShort, p.configFile(), syntax.Position{},
+				fmt.Sprintf("%s is %d bytes long, under the %d redaction needs, so it is not redacted from the evidence", what, len(value), redact.MinLen),
+				"use a longer value; redaction is best-effort, and leaves so short a value in place"))
+		}
+	}
+	for _, name := range used.Secrets {
+		if v, ok := pf.secrets[name]; ok {
+			register(name, fmt.Sprintf("secret %q", name), v)
+		}
+	}
+	for _, res := range r.Resolved() {
+		register(res.Ref.String(), res.Ref.String(), res.Value)
+	}
+	if ctx.Err() != nil {
+		return problems
+	}
 	for _, f := range r.Failed {
 		problems = append(problems, problem.New(problem.SecretUnresolved, p.configFile(), syntax.Position{},
 			fmt.Sprintf("%s did not resolve: %v", f.Ref, f.Err), resolveHint(f.Ref)))

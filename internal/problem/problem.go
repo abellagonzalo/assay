@@ -106,6 +106,7 @@ const (
 
 	// Secret references, resolved by pre-flight.
 	SecretUnresolved Code = "secret_unresolved"
+	SecretTooShort   Code = "secret_too_short"
 
 	// Reachability, checked by pre-flight.
 	SurfaceUnreachable Code = "surface_unreachable"
@@ -189,6 +190,7 @@ var Registry = []Info{
 	{PrimitiveUnavailable, e, "a primitive the flow calls cannot be used with the environment's binding, e.g. a write on a read-only one"},
 	{EnvironmentNotChecked, h, "check ran without --env while ASSAY_ENV or defaults.environment names an environment, which it did not check"},
 	{SecretUnresolved, e, "a ${env:}, ${cmd:} or ${file:} reference the run needs did not resolve: the variable is unset or empty, the command failed, printed nothing or timed out, or the file is missing or empty"},
+	{SecretTooShort, w, "a secret or reference resolved to a value under 6 bytes, which redaction leaves in the evidence: so short a value would match ordinary text"},
 	{SurfaceUnreachable, e, "a surface the selected flows use could not be opened, or did not answer its reachability check"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},
 }

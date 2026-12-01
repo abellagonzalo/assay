@@ -128,7 +128,11 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
 	defer cancel()
-	c := surface.NewCall(ctx, v.s.Instance, goArgs)
+	redactor := st.rec.Redactor
+	c := surface.NewCall(ctx, v.s.Instance, goArgs, surface.Redaction{
+		Register:  func(value string) { redactor.Add(v.s.Name+"."+p.Name, value) },
+		Sensitive: redactor.Sensitive,
+	})
 	result, err := p.Func(c)
 	var derived *Surface
 	if err == nil && p.Derives {

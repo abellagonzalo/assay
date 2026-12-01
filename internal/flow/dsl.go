@@ -76,7 +76,7 @@ func (c *ctxValue) Freeze()               {}
 func (c *ctxValue) Truth() starlark.Bool  { return starlark.True }
 func (c *ctxValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: ctx") }
 func (c *ctxValue) AttrNames() []string {
-	return []string{"defer", "log", "now", "random", "run_id", "secret", "step", "uid"}
+	return []string{"defer", "log", "now", "random", "redact", "run_id", "secret", "step", "uid"}
 }
 
 func (c *ctxValue) Attr(name string) (starlark.Value, error) {
@@ -97,6 +97,8 @@ func (c *ctxValue) Attr(name string) (starlark.Value, error) {
 		return starlark.NewBuiltin("ctx.now", c.now), nil
 	case "secret":
 		return starlark.NewBuiltin("ctx.secret", c.secret), nil
+	case "redact":
+		return starlark.NewBuiltin("ctx.redact", c.redact), nil
 	}
 	return nil, nil
 }
@@ -115,6 +117,25 @@ func (c *ctxValue) secret(thread *starlark.Thread, b *starlark.Builtin, args sta
 		return nil, fmt.Errorf("%s: secret %q was not resolved for this flow; name a declared secret with a string literal", b.Name(), name)
 	}
 	return starlark.String(v), nil
+}
+
+// redact registers a value the flow obtained at run time for redaction,
+// and gives it back unchanged. Evidence recorded before the call is not
+// rewritten, and a value under redact.MinLen bytes is not redacted.
+func (c *ctxValue) redact(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var value starlark.Value
+	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &value); err != nil {
+		return nil, err
+	}
+	switch v := value.(type) {
+	case starlark.String:
+		c.st.rec.Redactor.Add(b.Name(), string(v))
+	case starlark.Bytes:
+		c.st.rec.Redactor.Add(b.Name(), string(v))
+	default:
+		return nil, fmt.Errorf("%s: want a string or bytes, got %s; pass the secret value itself, e.g. ctx.redact(resp.json()[\"token\"])", b.Name(), value.Type())
+	}
+	return value, nil
 }
 
 // log records a note, and optional data, in the current step. It never

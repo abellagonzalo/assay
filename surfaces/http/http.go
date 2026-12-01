@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -227,10 +228,37 @@ func withHeaders(c *surface.Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	for name, value := range extra {
+		if c.Sensitive(name) {
+			redactAuthHeader(c, value)
+		}
+	}
 	derived := *inst
 	derived.headers = mergeHeaders(inst.headers, extra)
 	c.Record("headers", derived.headers)
 	return &derived, nil
+}
+
+// redactAuthHeader registers a sensitive header's value for redaction and,
+// when it is an auth scheme and a token, as in "Bearer <token>", the
+// token too; for Basic, also the decoded user:pass and its pass.
+func redactAuthHeader(c *surface.Call, value string) {
+	c.Redact(value)
+	scheme, token, ok := strings.Cut(strings.TrimSpace(value), " ")
+	if !ok {
+		return
+	}
+	token = strings.TrimSpace(token)
+	c.Redact(token)
+	if !strings.EqualFold(scheme, "basic") {
+		return
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(token); err == nil {
+		c.Redact(string(decoded))
+		if _, pass, ok := strings.Cut(string(decoded), ":"); ok {
+			c.Redact(pass)
+		}
+	}
 }
 
 // do sends one request and classifies the response.

@@ -25,6 +25,7 @@ import (
 	"github.com/abellagonzalo/assay/internal/flow"
 	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
+	"github.com/abellagonzalo/assay/internal/redact"
 	"github.com/abellagonzalo/assay/surface"
 	"github.com/abellagonzalo/assay/surfaces/http"
 	"github.com/abellagonzalo/assay/surfaces/sql"
@@ -375,7 +376,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	rec, err := record.Create(runDir, opts.OnEvent)
+	rec, err := record.Create(runDir, redact.New(p.cfg.RedactHeaders, p.cfg.RedactKeys), opts.OnEvent)
 	if err != nil {
 		return nil, err
 	}
@@ -396,6 +397,9 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 
 	pf := p.preflight(ctx, rec, env, envProblem, ids, all)
 	defer pf.close()
+	// Problems are redacted once, for the evidence and for the caller
+	// alike: a failed command's stderr may hold a secret.
+	pf.problems, _ = rec.Redactor.Value(pf.problems).(Problems)
 	for _, pr := range pf.problems {
 		rec.Emit(evidence.PreflightProblem, &pr)
 	}
@@ -460,7 +464,7 @@ const preflightReason = "preflight"
 
 // finish records how the run ended and closes its evidence.
 func (p *Project) finish(rec *record.Recorder, runStart time.Time, res *RunResult) (*RunResult, error) {
-	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome, Reason: res.Reason})
+	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome, Reason: res.Reason, Redactions: rec.Redactor.Counts()})
 	rec.Sync()
 	if err := rec.Close(); err != nil {
 		return res, fmt.Errorf("writing evidence: %w", err)

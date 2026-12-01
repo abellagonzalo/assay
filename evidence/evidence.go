@@ -176,9 +176,16 @@ type SecretResolvedData struct {
 
 // RunFinishedData is the payload of a run_finished event. Reason says why
 // an aborted run was cut short: which timeout fired, or "interrupted".
+// Redactions counts, for every label a value was registered for
+// redaction under, how many times its values were redacted from the
+// evidence: a named secret's name, a reference such as ${env:TOKEN},
+// ctx.redact, or the surface and primitive that registered a value,
+// such as api.with_headers. A label whose values were never redacted
+// counts 0.
 type RunFinishedData struct {
-	Outcome Outcome `json:"outcome"`
-	Reason  string  `json:"reason,omitempty"`
+	Outcome    Outcome        `json:"outcome"`
+	Reason     string         `json:"reason,omitempty"`
+	Redactions map[string]int `json:"redactions,omitempty"`
 }
 
 // FlowStartedData is the payload of a flow_started event. Seed is the
