@@ -496,3 +496,28 @@ def verify(ctx, shell):
 		t.Errorf("stdout %q lost the value under a key that is not sensitive", out)
 	}
 }
+
+func TestASensitiveKeyInJSONEscapedInAStringIsRedactedByKey(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		// payload holds JSON escaped once, and deep JSON escaped twice.
+		"flows/escaped.star": `"""Prints JSON escaped inside JSON strings."""
+
+def verify(ctx, shell):
+    ctx.step("Print")
+    shell.run(r"""printf '%s' '{"payload": "{\"token\": [\"esc-' 'arr-1\", 4433' '221], \"password\": \"esc-' 'str-2\", \"secret\": {\"v\": \"esc-' 'obj-3\"}, \"api_key\"\n:\t\"esc-' 'nl-5\", \"after\": \"kept-sibling\"}", "deep": "{\"inner\": \"{\\\"token\\\": \\\"esc-' 'deep-4\\\", \\\"after\\\": \\\"kept-deep\\\"}\"}"}'""")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "esc-arr-1", "4433221", "esc-str-2", "esc-obj-3", "esc-deep-4", "esc-nl-5")
+	_, finished := calls(t, res.RunDir)
+	out := fmt.Sprint(finished[0].Result.(map[string]any)["stdout"])
+	for _, kept := range []string{`\"after\": \"kept-sibling\"`, `\\\"after\\\": \\\"kept-deep\\\"`, `\"password\": \"[REDACTED]\"`, `\\\"token\\\": \\\"[REDACTED]\\\"`} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("stdout %q does not hold %s", out, kept)
+		}
+	}
+}

@@ -6,9 +6,10 @@
 //     and JSON-escaped forms, by [REDACTED:<label>];
 //   - the value under every sensitive key (a header name, or a JSON or
 //     form key) by [REDACTED], in maps and in text that holds JSON or form
-//     data, and the value of every sensitive header in a `Name: value`
-//     line of text. Under a sensitive key, every value in a list, map,
-//     JSON array or JSON object is masked, however deep;
+//     data, also JSON escaped inside a string however many times, and the
+//     value of every sensitive header in a `Name: value` line of text.
+//     Under a sensitive key, every value in a list, map, JSON array or JSON
+//     object is masked, however deep;
 //   - the userinfo of every URL, by [REDACTED].
 //
 // Redaction is best-effort: a value nobody registered, or one too short to
@@ -19,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"math/bits"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -50,12 +52,12 @@ var DefaultKeys = []string{
 // concurrent use; flows run sequentially.
 type Redactor struct {
 	keys map[string]bool // lowercased sensitive keys and header names
-	// jsonText and formText match a sensitive key's value in JSON and in
-	// form text, and lineText a sensitive header's value in a
-	// `Name: value` line, as curl -v prints it or a server logs it.
-	// jsonOpen matches a sensitive key in JSON text up to the bracket
-	// that opens the array or object under it.
-	jsonText, jsonOpen, formText, lineText *regexp.Regexp
+	// jsonKey matches a sensitive key in JSON text, escaped or not, up to
+	// its value, with the backslashes before each of its quotes. formText
+	// matches a sensitive key's value in form text, and lineText a
+	// sensitive header's value in a `Name: value` line, as curl -v prints
+	// it or a server logs it.
+	jsonKey, formText, lineText *regexp.Regexp
 
 	values []registered
 	// forms are every form of every value, longest first, with the
@@ -84,9 +86,9 @@ func New(headers, keys []string) *Redactor {
 		}
 	}
 	all := alternation(slices.Collect(maps.Keys(r.keys)))
-	jsonKey := `"(?:` + all + `)"\s*:\s*`
-	r.jsonText = regexp.MustCompile(`(?i)(` + jsonKey + `)(?:"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|true|false)`)
-	r.jsonOpen = regexp.MustCompile(`(?i)` + jsonKey + `[\[{]`)
+	// Whitespace in escaped JSON is escaped too, as \n, \r or \t.
+	space := `(?:\s|\\+[nrt])*`
+	r.jsonKey = regexp.MustCompile(`(?i)(\\*)"(?:` + all + `)(\\*)"` + space + `:` + space)
 	r.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s])(?:` + all + `)=)[^&;\s"']+`)
 	hdrs := alternation(slices.Concat(DefaultHeaders, headers))
 	r.lineText = regexp.MustCompile(`(?im)((?:^|[ \t])(?:` + hdrs + `)[ \t]*:[ \t]*)[^\s][^\r\n]*`)
@@ -198,8 +200,7 @@ func (r *Redactor) String(s string) string {
 		}
 	}
 	if strings.Contains(s, "\"") {
-		s = r.jsonText.ReplaceAllString(s, `$1"`+Mask+`"`)
-		s = r.jsonContainers(s)
+		s = r.jsonKeys(s)
 	}
 	if strings.Contains(s, ":") {
 		s = r.lineText.ReplaceAllString(s, "${1}"+Mask)
@@ -213,39 +214,104 @@ func (r *Redactor) String(s string) string {
 	return s
 }
 
-// jsonContainers gives s with every value in each array and object under a
-// sensitive key in JSON text masked. A regexp cannot match balanced
-// brackets, so each one is scanned to the bracket that closes it, or to
-// the end of s when nothing does, as in a cut-short text.
-func (r *Redactor) jsonContainers(s string) string {
-	locs := r.jsonOpen.FindAllStringIndex(s, -1)
+// jsonKeys gives s with the value under every sensitive key in JSON text
+// masked, also in JSON escaped inside a string, however deep. A string,
+// number or bool becomes Mask. A regexp cannot match balanced brackets, so
+// an array or object is scanned to the bracket that closes it, or to the
+// end of s when nothing does, as in a cut-short text, and every value in
+// it is masked.
+//
+// Escaped once, JSON quotes its strings with \" and, escaped n times,
+// with 2^n-1 backslashes before the quote. So the backslashes before a
+// quote give its level, and a key's value is scanned at its key's level.
+func (r *Redactor) jsonKeys(s string) string {
+	locs := r.jsonKey.FindAllStringSubmatchIndex(s, -1)
 	if locs == nil {
 		return s
 	}
 	var b strings.Builder
 	at := 0
-	for _, loc := range locs {
-		open := loc[1] - 1
-		if open < at {
-			continue // inside a container masked already
+	for _, m := range locs {
+		if m[0] < at {
+			continue // inside a value masked already
 		}
-		end := closing(s, open)
-		b.WriteString(s[at:open])
-		b.WriteString(maskJSON(s[open:end]))
+		n, closeLevel := level(m[3]-m[2]), level(m[5]-m[4])
+		if closeLevel != n {
+			continue // the key's quotes are not of one level
+		}
+		v, end := m[1], -1
+		var masked string
+		switch {
+		case v == len(s):
+		case s[v] == '[' || s[v] == '{':
+			end = closing(s, v, n)
+			masked = maskJSON(s[v:end], n)
+		case s[v] == '\\' || s[v] == '"':
+			if q, lv, ok := quoteAt(s, v); ok && lv == n {
+				end = stringEnd(s, q-1, n)
+				masked = maskedAt(n)
+			}
+		default:
+			if sc := scalar.FindStringIndex(s[v:]); sc != nil {
+				end = v + sc[1]
+				masked = maskedAt(n)
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		b.WriteString(s[at:v])
+		b.WriteString(masked)
 		at = end
 	}
 	b.WriteString(s[at:])
 	return b.String()
 }
 
+// scalar matches a JSON number or bool at the start of a text.
+var scalar = regexp.MustCompile(`^(?i:-?[0-9][0-9.eE+-]*|true|false)`)
+
+// level gives the escape level of a quote with run backslashes before it:
+// 0 for JSON, 1 for JSON escaped once, and so on.
+func level(run int) int { return bits.TrailingZeros(uint(run + 1)) }
+
+// quote gives the text a quote takes in JSON escaped n times.
+func quote(n int) string { return strings.Repeat(`\`, 1<<n-1) + `"` }
+
+// maskedAt gives Mask as a string in JSON escaped n times.
+func maskedAt(n int) string { return quote(n) + Mask + quote(n) }
+
+// quoteAt gives, when the backslashes at i in s end in a quote, the index
+// just past that quote and its level.
+func quoteAt(s string, i int) (end, lv int, ok bool) {
+	k := i
+	for k < len(s) && s[k] == '\\' {
+		k++
+	}
+	if k == len(s) || s[k] != '"' {
+		return k, 0, false
+	}
+	return k + 1, level(k - i), true
+}
+
 // closing gives the index just past the bracket that closes the one at
-// open in s, or len(s) when none does. Brackets in strings do not count.
-func closing(s string, open int) int {
+// open in s, JSON escaped n times, or len(s) when none does. Brackets in
+// strings do not count, and a quote of a lower level, which ends the
+// string the JSON is escaped in, ends it.
+func closing(s string, open, n int) int {
 	depth := 0
 	for i := open; i < len(s); i++ {
 		switch s[i] {
-		case '"':
-			i = stringEnd(s, i) - 1
+		case '\\', '"':
+			end, lv, ok := quoteAt(s, i)
+			switch {
+			case !ok: // an escaped character, such as \n
+			case lv < n:
+				return i
+			case lv == n:
+				end = stringEnd(s, end-1, n)
+			}
+			i = end - 1
 		case '[', '{':
 			depth++
 		case ']', '}':
@@ -257,33 +323,49 @@ func closing(s string, open int) int {
 	return len(s)
 }
 
-// stringEnd gives the index just past the JSON string that starts at the
-// quote at i in s, or len(s) when it is not closed.
-func stringEnd(s string, i int) int {
+// stringEnd gives the index just past the string, JSON escaped n times,
+// that starts at the quote at i in s, or len(s) when it is not closed. A
+// quote of a higher level is in the string.
+func stringEnd(s string, i, n int) int {
 	for j := i + 1; j < len(s); j++ {
-		switch s[j] {
-		case '\\':
-			j++
-		case '"':
+		if s[j] != '"' {
+			continue
+		}
+		run := 0
+		for j-run-1 > i && s[j-run-1] == '\\' {
+			run++
+		}
+		if level(run) <= n {
 			return j + 1
 		}
 	}
 	return len(s)
 }
 
-// maskJSON gives the JSON text of an array or object with every value in
-// it, a string, number or bool, replaced by Mask. Keys and null are kept.
-func maskJSON(s string) string {
+// maskJSON gives the text of an array or object, JSON escaped n times,
+// with every value in it, a string, number or bool, replaced by Mask. Keys
+// and null are kept.
+func maskJSON(s string, n int) string {
+	masked := maskedAt(n)
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
-		case c == '"':
-			end := stringEnd(s, i)
-			if rest := strings.TrimLeft(s[end:], " \t\r\n"); strings.HasPrefix(rest, ":") {
-				b.WriteString(s[i:end]) // a key
-			} else {
-				b.WriteString(`"` + Mask + `"`)
+		case c == '\\' || c == '"':
+			end, lv, ok := quoteAt(s, i)
+			switch {
+			case !ok: // an escaped character, such as \n
+				end = min(end+1, len(s))
+				b.WriteString(s[i:end])
+			case lv != n:
+				b.WriteString(s[i:end])
+			default:
+				end = stringEnd(s, end-1, n)
+				if isKey(s[end:]) {
+					b.WriteString(s[i:end])
+				} else {
+					b.WriteString(masked)
+				}
 			}
 			i = end
 		case strings.IndexByte("[]{},: \t\r\n", c) >= 0:
@@ -291,18 +373,40 @@ func maskJSON(s string) string {
 			i++
 		default: // a number, true, false or null
 			end := i
-			for end < len(s) && strings.IndexByte("[]{},:\" \t\r\n", s[end]) < 0 {
+			for end < len(s) && strings.IndexByte("[]{},:\"\\ \t\r\n", s[end]) < 0 {
 				end++
 			}
 			if s[i:end] == "null" {
 				b.WriteString("null")
 			} else {
-				b.WriteString(`"` + Mask + `"`)
+				b.WriteString(masked)
 			}
 			i = end
 		}
 	}
 	return b.String()
+}
+
+// isKey says whether s, the text after a string, starts with the colon
+// that makes the string a key, after whitespace, escaped or not.
+func isKey(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+		case '\\': // whitespace escaped as \n, \r or \t, at any level
+			for i < len(s) && s[i] == '\\' {
+				i++
+			}
+			if i == len(s) || strings.IndexByte("nrt", s[i]) < 0 {
+				return false
+			}
+		case ':':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // reference matches a config string that is one ${source:arg} reference.
