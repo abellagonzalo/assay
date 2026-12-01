@@ -25,13 +25,17 @@ const everyEventFlow = `"""Exercises every kind of event."""
 def undo(id):
     fail("cannot delete " + id)
 
+def forget(*ids):
+    pass
+
 def setup(ctx, db):
     db.execute("CREATE TABLE t (id int)")
     ctx.defer(undo, ctx.uid("cust"))
+    ctx.defer(forget, *list(range(20000)))
     return {"n": 1}
 
 def verify(ctx, shell, api, db, data):
-    ctx.log("starting", data = {"n": data["n"]})
+    ctx.log("starting", data = {"n": data["n"], "rows": list(range(20000))})
     ctx.now()
     ctx.random.int(1, 6)
     shell.run("head -c 70000 /dev/zero | tr '\\0' x")

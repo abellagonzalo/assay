@@ -198,16 +198,35 @@
             "type": "string"
           },
           "args": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/value"
-            }
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/value"
+                }
+              },
+              {
+                "$ref": "#/$defs/artifact"
+              }
+            ]
           },
           "kwargs": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/$defs/value"
-            }
+            "anyOf": [
+              {
+                "type": "object",
+                "not": {
+                  "required": [
+                    "$artifact"
+                  ]
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/value"
+                }
+              },
+              {
+                "$ref": "#/$defs/artifact"
+              }
+            ]
           },
           "file": {
             "type": "string"
@@ -808,7 +827,7 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "value": {
-      "description": "A value a flow or surface produced, as JSON. Text over 64 KiB, and strings and bytes that are not UTF-8 text, are stored under artifacts/ and appear as an artifact reference.",
+      "description": "A value a flow or surface produced, as JSON. Text over 64 KiB, strings and bytes that are not UTF-8 text, and lists and dicts whose JSON takes over 64 KiB, are stored under artifacts/ and appear as an artifact reference.",
       "anyOf": [
         {
           "$ref": "#/$defs/artifact"
@@ -861,6 +880,10 @@
         "text": {
           "type": "boolean",
           "description": "The value was a string; otherwise it was bytes."
+        },
+        "json": {
+          "type": "boolean",
+          "description": "The value was a list or a dict, stored as JSON."
         }
       },
       "required": [

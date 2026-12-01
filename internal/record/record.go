@@ -100,9 +100,10 @@ func (r *Recorder) Close() error {
 
 // externalize gives a copy of the payload p points to in which every text
 // over TextLimit, every string and all bytes that are not UTF-8 text (which
-// JSON cannot hold unchanged), are stored as
-// artifacts and replaced by references to them. Bytes that are UTF-8 text
-// are recorded as text, and map keys starting with "$" get one more. The producer's payload is left as it was.
+// JSON cannot hold unchanged), and every list or dict whose JSON takes over
+// TextLimit, are stored as artifacts and replaced by references to them.
+// Bytes that are UTF-8 text are recorded as text, and map keys starting
+// with "$" get one more. The producer's payload is left as it was.
 func (r *Recorder) externalize(p any) any {
 	v := reflect.ValueOf(p)
 	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
@@ -110,29 +111,90 @@ func (r *Recorder) externalize(p any) any {
 	}
 	c := reflect.New(v.Elem().Type())
 	c.Elem().Set(v.Elem())
-	r.cutPlain(c.Elem())
-	out := c.Interface()
-	payload.Map(out, func(x any) any {
-		switch x := x.(type) {
-		case string:
-			if len(x) > TextLimit || !utf8.ValidString(x) {
-				return r.store([]byte(x), true)
-			}
-		case []byte:
-			if utf8.Valid(x) {
-				if len(x) > TextLimit {
-					return r.store(x, true)
-				}
-				return string(x)
-			}
-			return r.store(x, false)
-		case map[string]any:
-			return escapeKeys(x)
+	s := c.Elem()
+	r.cutPlain(s)
+	for i := range s.NumField() {
+		f := s.Field(i)
+		if !f.CanSet() || !payload.Dynamic(f.Type()) || f.IsZero() {
+			continue
 		}
-		return x
-	})
-	return out
+		// A field typed as a dict or list must stay one, so only what it
+		// holds can be stored. Such fields are bounded by what the engine
+		// declares (a primitive's parameters, a surface type's detail, the
+		// config file), not by a flow's values.
+		switch x := f.Interface().(type) {
+		case map[string]any:
+			if f.Kind() == reflect.Map {
+				m := make(map[string]any, len(x))
+				for k, e := range x {
+					m[k] = payload.Value(e, r.value)
+				}
+				f.Set(reflect.ValueOf(escapeKeys(m)))
+				continue
+			}
+		case []any:
+			if f.Kind() == reflect.Slice {
+				l := make([]any, len(x))
+				for i, e := range x {
+					l[i] = payload.Value(e, r.value)
+				}
+				f.Set(reflect.ValueOf(l))
+				continue
+			}
+		}
+		if out := payload.Value(f.Interface(), r.value); out == nil {
+			f.SetZero()
+		} else {
+			f.Set(reflect.ValueOf(out))
+		}
+	}
+	return c.Interface()
 }
+
+// value gives what an event holds for x, a value inside a payload's dynamic
+// field whose own values have been given already.
+func (r *Recorder) value(x any) any {
+	switch x := x.(type) {
+	case string:
+		if len(x) > TextLimit || !utf8.ValidString(x) {
+			return r.store([]byte(x), textArtifact)
+		}
+	case []byte:
+		if utf8.Valid(x) {
+			if len(x) > TextLimit {
+				return r.store(x, textArtifact)
+			}
+			return string(x)
+		}
+		return r.store(x, bytesArtifact)
+	case map[string]any:
+		return r.storeIfLarge(escapeKeys(x))
+	case []any:
+		return r.storeIfLarge(x)
+	}
+	return x
+}
+
+// storeIfLarge stores the list or dict x as a JSON artifact if its JSON
+// takes over TextLimit, and gives the reference to it; otherwise it gives
+// x. The lists and dicts inside x were stored already if they were large,
+// so each value is written once.
+func (r *Recorder) storeIfLarge(x any) any {
+	data, err := json.Marshal(x)
+	if err != nil || len(data) <= TextLimit {
+		return x // a value JSON cannot hold fails the event's own encoding
+	}
+	return r.store(data, jsonArtifact)
+}
+
+// artifactKind is what an artifact holds.
+type artifactKind int
+
+const (
+	textArtifact  artifactKind = iota // a string
+	bytesArtifact                     // bytes
+	jsonArtifact                      // a list or dict, as JSON
+)
 
 // escapeKeys gives m with one more "$" before each key that starts with
 // one, so that no value a flow or surface produced reads back as an
@@ -150,15 +212,24 @@ func escapeKeys(m map[string]any) map[string]any {
 
 // store writes data to a file under artifacts/, named by its sha256 so
 // that the same value is stored once, and gives the reference to it.
-func (r *Recorder) store(data []byte, text bool) evidence.Artifact {
+func (r *Recorder) store(data []byte, kind artifactKind) evidence.Artifact {
 	sum := sha256.Sum256(data)
+	a := evidence.Artifact{Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
 	ext := ".bin"
-	if text && utf8.Valid(data) {
-		ext = ".txt"
+	switch kind {
+	case jsonArtifact:
+		ext, a.ContentType, a.JSON = ".json", "application/json", true
+	case textArtifact:
+		a.Text = true
+		if utf8.Valid(data) {
+			ext = ".txt"
+		}
 	}
-	rel := path.Join(evidence.ArtifactsDir, hex.EncodeToString(sum[:])+ext)
-	a := evidence.Artifact{Path: rel, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), ContentType: http.DetectContentType(data), Text: text}
-	if err := r.writeArtifact(filepath.Join(r.dir, filepath.FromSlash(rel)), data); err != nil && r.err == nil {
+	if a.ContentType == "" {
+		a.ContentType = http.DetectContentType(data)
+	}
+	a.Path = path.Join(evidence.ArtifactsDir, a.SHA256+ext)
+	if err := r.writeArtifact(filepath.Join(r.dir, filepath.FromSlash(a.Path)), data); err != nil && r.err == nil {
 		r.err = err
 	}
 	return a
@@ -230,7 +301,7 @@ func (r *Recorder) cutPlain(v reflect.Value) {
 // storeAndCut stores s as an artifact and gives its first CutPrefix bytes,
 // cut on a character boundary, with its size and the artifact's path.
 func (r *Recorder) storeAndCut(s string) string {
-	a := r.store([]byte(s), true)
+	a := r.store([]byte(s), textArtifact)
 	n := CutPrefix
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--

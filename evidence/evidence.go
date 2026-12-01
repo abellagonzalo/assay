@@ -208,12 +208,14 @@ type ClockData struct {
 // with. File (relative to the repo root), Line and Col locate the
 // ctx.defer call.
 type DeferRegisteredData struct {
-	Name   string         `json:"name"`
-	Args   []any          `json:"args"`
-	Kwargs map[string]any `json:"kwargs,omitempty"`
-	File   string         `json:"file"`
-	Line   int32          `json:"line"`
-	Col    int32          `json:"col"`
+	Name string `json:"name"`
+	// Args is a list and Kwargs a dict, each an Artifact instead when its
+	// JSON takes over 64 KiB: a flow can pass any number of them.
+	Args   any    `json:"args"`
+	Kwargs any    `json:"kwargs,omitempty"`
+	File   string `json:"file"`
+	Line   int32  `json:"line"`
+	Col    int32  `json:"col"`
 }
 
 // CleanupOutcome is how a cleanup went.
@@ -505,8 +507,9 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 const ArtifactsDir = "artifacts"
 
 // Artifact refers to a value the engine stored in a file of its own
-// rather than in an event: text over 64 KiB, and any bytes that are not
-// UTF-8 text. Nothing is ever truncated; the file holds the whole value.
+// rather than in an event: text over 64 KiB, any bytes that are not UTF-8
+// text, and any list or dict whose JSON takes over 64 KiB. Nothing is ever
+// truncated; the file holds the whole value.
 // Path is relative to the run directory, so a run directory can be moved.
 // In an event it is written as a JSON object whose "$artifact" key holds
 // Path; reading an event gives an Artifact wherever one was written. So
@@ -519,6 +522,9 @@ type Artifact struct {
 	ContentType string `json:"content_type"`
 	// Text says the value was text (a string); otherwise it was bytes.
 	Text bool `json:"text,omitempty"`
+	// JSON says the value was a list or a dict, stored as JSON; Run.ReadValue
+	// reads it back.
+	JSON bool `json:"json,omitempty"`
 }
 
 // readArtifact gives the Artifact a JSON object read from an event refers
@@ -542,6 +548,7 @@ func readArtifact(v any) any {
 	a.SHA256, _ = m["sha256"].(string)
 	a.ContentType, _ = m["content_type"].(string)
 	a.Text, _ = m["text"].(bool)
+	a.JSON, _ = m["json"].(bool)
 	return a
 }
 
@@ -566,6 +573,23 @@ func (r *Run) ReadArtifact(a Artifact) ([]byte, error) {
 		return nil, fmt.Errorf("artifact %s: holds %d bytes with sha256 %x, want %d bytes with sha256 %s", a.Path, len(data), sum, a.Size, a.SHA256)
 	}
 	return data, nil
+}
+
+// ReadValue reads the list or dict a refers to, as reading an event gives
+// it: with an Artifact wherever a value inside it was stored on its own.
+func (r *Run) ReadValue(a Artifact) (any, error) {
+	if !a.JSON {
+		return nil, fmt.Errorf("artifact %s holds no list or dict", a.Path)
+	}
+	data, err := r.ReadArtifact(a)
+	if err != nil {
+		return nil, err
+	}
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil, fmt.Errorf("artifact %s: %w", a.Path, err)
+	}
+	return payload.Value(v, readArtifact), nil
 }
 
 // Run is the evidence of one run, read from its run directory.

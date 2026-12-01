@@ -40,16 +40,19 @@ func (c *ctxValue) deferBuiltin(thread *starlark.Thread, b *starlark.Builtin, ar
 	if c.st.inCleanup {
 		return nil, fmt.Errorf("%s: a cleanup cannot register cleanups", b.Name())
 	}
-	data := &evidence.DeferRegisteredData{Name: fn.Name(), Args: []any{}, File: c.st.file}
+	data := &evidence.DeferRegisteredData{Name: fn.Name(), File: c.st.file}
 	d := deferred{fn: fn, args: args[1:], kwargs: kwargs, recorded: data}
+	goArgs := make([]any, 0, len(d.args))
 	for _, a := range d.args {
-		data.Args = append(data.Args, toGo(a))
+		goArgs = append(goArgs, toGo(a))
 	}
+	data.Args = goArgs
 	if len(kwargs) > 0 {
-		data.Kwargs = make(map[string]any, len(kwargs))
+		goKwargs := make(map[string]any, len(kwargs))
 		for _, kv := range kwargs {
-			data.Kwargs[string(kv[0].(starlark.String))] = toGo(kv[1])
+			goKwargs[string(kv[0].(starlark.String))] = toGo(kv[1])
 		}
+		data.Kwargs = goKwargs
 	}
 	d.site = callerPos(thread)
 	data.Line, data.Col = d.site.Line, d.site.Col
