@@ -6,7 +6,8 @@
 //     and JSON-escaped forms, by [REDACTED:<label>];
 //   - the value under every sensitive key (a header name, or a JSON or
 //     form key) by [REDACTED], in maps and in text that holds JSON or form
-//     data;
+//     data, and the value of every sensitive header in a `Name: value`
+//     line of text;
 //   - the userinfo of every URL, by [REDACTED].
 //
 // Redaction is best-effort: a value nobody registered, or one too short to
@@ -16,6 +17,7 @@ package redact
 import (
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -48,8 +50,9 @@ var DefaultKeys = []string{
 type Redactor struct {
 	keys map[string]bool // lowercased sensitive keys and header names
 	// jsonText and formText match a sensitive key's value in JSON and in
-	// form text.
-	jsonText, formText *regexp.Regexp
+	// form text, and lineText a sensitive header's value in a
+	// `Name: value` line, as curl -v prints it or a server logs it.
+	jsonText, formText, lineText *regexp.Regexp
 
 	values []registered
 	// forms are every form of every value, longest first, with the
@@ -72,19 +75,30 @@ type form struct {
 // and keys, and the given ones.
 func New(headers, keys []string) *Redactor {
 	r := &Redactor{keys: map[string]bool{}, counts: map[string]int{}}
-	var names []string
 	for _, k := range slices.Concat(DefaultHeaders, DefaultKeys, headers, keys) {
-		k = strings.ToLower(k)
-		if k != "" && !r.keys[k] {
-			r.keys[k] = true
-			names = append(names, regexp.QuoteMeta(k))
+		if k != "" {
+			r.keys[strings.ToLower(k)] = true
 		}
 	}
-	slices.Sort(names)
-	alt := strings.Join(names, "|")
-	r.jsonText = regexp.MustCompile(`(?i)("(?:` + alt + `)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
-	r.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s])(?:` + alt + `)=)[^&;\s"']+`)
+	all := alternation(slices.Collect(maps.Keys(r.keys)))
+	r.jsonText = regexp.MustCompile(`(?i)("(?:` + all + `)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|true|false)`)
+	r.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s])(?:` + all + `)=)[^&;\s"']+`)
+	hdrs := alternation(slices.Concat(DefaultHeaders, headers))
+	r.lineText = regexp.MustCompile(`(?im)((?:^|[ \t])(?:` + hdrs + `)[ \t]*:[ \t]*)[^\s][^\r\n]*`)
 	return r
+}
+
+// alternation gives a regexp alternation that matches any of names, in
+// any case.
+func alternation(names []string) string {
+	var out []string
+	for _, n := range names {
+		if n = regexp.QuoteMeta(strings.ToLower(n)); n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, "|")
 }
 
 // Add registers value for redaction under label, which names it in the
@@ -165,8 +179,8 @@ func base64Forms(value string) []string {
 	return out
 }
 
-// String gives s redacted: registered values, sensitive values in JSON
-// and form text, and URL userinfo.
+// String gives s redacted: registered values, sensitive values in JSON,
+// form text and header lines, and URL userinfo.
 func (r *Redactor) String(s string) string {
 	if s == "" {
 		return s
@@ -180,6 +194,9 @@ func (r *Redactor) String(s string) string {
 	}
 	if strings.Contains(s, "\"") {
 		s = r.jsonText.ReplaceAllString(s, `$1"`+Mask+`"`)
+	}
+	if strings.Contains(s, ":") {
+		s = r.lineText.ReplaceAllString(s, "${1}"+Mask)
 	}
 	if strings.Contains(s, "=") {
 		s = r.formText.ReplaceAllString(s, "${1}"+Mask)
@@ -291,10 +308,18 @@ func (r *Redactor) walk(v reflect.Value) reflect.Value {
 }
 
 // mask gives what stands for e, the value under a sensitive key, and
-// whether it can stand there: Mask for text, and a list or map, which
-// may hold several values, with each text in it masked.
+// whether it can stand there. Text becomes Mask. So does a number or bool
+// held where any type may stand. A list, which may hold several values,
+// has each value in it masked.
 func (r *Redactor) mask(e reflect.Value) (reflect.Value, bool) {
 	if e.Kind() == reflect.Interface && !e.IsNil() {
+		// A number or bool cannot hold Mask, but a slot of any type can
+		// hold Mask in its place.
+		if numberOrBool(e.Elem().Kind()) && reflect.TypeOf(Mask).AssignableTo(e.Type()) {
+			out := reflect.New(e.Type()).Elem()
+			out.Set(reflect.ValueOf(Mask))
+			return out, true
+		}
 		inner, ok := r.mask(e.Elem())
 		if !ok {
 			return e, false
@@ -333,4 +358,16 @@ func (r *Redactor) mask(e reflect.Value) (reflect.Value, bool) {
 		return out, true
 	}
 	return e, false
+}
+
+// numberOrBool says whether k is the kind of a number or a bool.
+func numberOrBool(k reflect.Kind) bool {
+	switch k {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
 }

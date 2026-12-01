@@ -417,3 +417,44 @@ environments:
 		}
 	}
 }
+
+func TestASensitiveHeaderLineInTextIsRedactedByKey(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/line.star": `"""Prints header lines as curl -v and server logs do."""
+
+def verify(ctx, shell):
+    ctx.step("Print")
+    shell.run("printf 'Authorization: Bearer hdr-%s\\n> Cookie: sid=hdr-%s\\r\\n  x-api-key:hdr-%s\\n2026-01-01T00:00:00Z INFO Proxy-Authorization: Basic hdr-%s\\ntoken: refreshed\\n' line-tok-1 line-tok-2 line-tok-3 line-tok-4")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "hdr-line-tok-1", "hdr-line-tok-2", "hdr-line-tok-3", "hdr-line-tok-4")
+	_, finished := calls(t, res.RunDir)
+	// A line under a sensitive key that is no header name is kept.
+	if out := fmt.Sprint(finished[0].Result.(map[string]any)["stdout"]); !strings.Contains(out, "token: refreshed") {
+		t.Errorf("stdout %q lost the token line", out)
+	}
+}
+
+func TestANumberOrBoolUnderASensitiveKeyIsRedactedByKey(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused") + "redact: { keys: [pin, mfa_enabled] }\n",
+		"flows/scalar.star": `"""Logs and prints numbers and bools under sensitive keys."""
+
+def verify(ctx, shell):
+    ctx.step("Log")
+    ctx.log("n", {"password": 98765000 + 432, "mfa_enabled": True, "nested": {"pin": 1.5 + 123455}})
+    shell.run("printf '{\"pin\": 9%s0%s7, \"token\" :-%s.5e3, \"mfa_enabled\":%s%s}' 4455 4455 6677 tr ue")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	// The bool shows in a logged map and, JSON-escaped, in stdout.
+	noLeaks(t, res, "98765432", "123456.5", "9445504457", "6677.5e3", `mfa_enabled":true`, `mfa_enabled\":true`)
+}
