@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -515,25 +516,33 @@ def verify(ctx, db):
 }
 
 func TestExhaustedPollCitesItsLastAttemptNotCutShortByItsEnd(t *testing.T) {
-	root := project(t, map[string]string{"config.yaml": terminalConfig, "flows/flow.star": `"""The command is slow and never succeeds."""
+	// Attempts 1 to 3 fail at once, each with its own exit code; attempt 4
+	// outlasts the whole poll, so the poll's end cuts it short however
+	// slowly the machine runs.
+	count := filepath.Join(t.TempDir(), "count")
+	root := project(t, map[string]string{"config.yaml": terminalConfig, "flows/flow.star": `"""The command fails three times, then hangs."""
 
 def verify(ctx, shell):
     ctx.step("Wait")
-    poll(lambda: shell.run("sleep 0.1; echo not yet; exit 3"), until = lambda r: False, timeout = "300ms", interval = "10ms")
+    poll(lambda: shell.run("echo x >> '` + count + `'; n=$(wc -l < '` + count + `'); if [ $n -gt 3 ]; then sleep 30; fi; exit $((10 + n))"),
+         until = lambda r: False, timeout = "2s", interval = "10ms")
 `})
 	res := runWith(t, root, assay.RunOptions{})
 	_, finished, attempts := pollEvents(t, readEvents(t, res.RunDir))
-	last := attempts[len(attempts)-1].Payload.(*evidence.PollAttemptData)
+	if len(attempts) != 4 {
+		t.Fatalf("%d attempts recorded, want 4", len(attempts))
+	}
+	last := attempts[3].Payload.(*evidence.PollAttemptData)
 	if !strings.Contains(last.Failure, "timeout") {
 		t.Fatalf("last attempt = %+v, want it cut short by the poll's end", last)
 	}
 	v := flowVerdict(t, res)
-	if v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, "exit") ||
-		!strings.Contains(v.Reason, fmt.Sprintf("attempt %d was cut short by the poll's end", last.Attempt)) {
-		t.Fatalf("verdict = %q (%s), want fail citing the command's exit, saying the last attempt was cut short", v.Verdict, v.Reason)
+	if v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, "code 13") ||
+		!strings.Contains(v.Reason, "attempt 4 was cut short by the poll's end, and attempt 3") {
+		t.Fatalf("verdict = %q (%s), want fail citing attempt 3's exit, saying attempt 4 was cut short", v.Verdict, v.Reason)
 	}
-	if fd := finished.Payload.(*evidence.PollFinishedData); fd.Attempts != len(attempts) {
-		t.Errorf("poll_finished = %+v after %d recorded attempts", fd, len(attempts))
+	if fd := finished.Payload.(*evidence.PollFinishedData); fd.Attempts != 4 {
+		t.Errorf("poll_finished = %+v after 4 recorded attempts", fd)
 	}
 }
 
