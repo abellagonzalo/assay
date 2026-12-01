@@ -458,3 +458,41 @@ def verify(ctx, shell):
 	// The bool shows in a logged map and, JSON-escaped, in stdout.
 	noLeaks(t, res, "98765432", "123456.5", "9445504457", "6677.5e3", `mfa_enabled":true`, `mfa_enabled\":true`)
 }
+
+func TestADictUnderASensitiveKeyIsRedactedByKey(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/dict.star": `"""Logs a dict under a sensitive key."""
+
+def verify(ctx, shell):
+    ctx.step("Log")
+    ctx.log("n", {"password": {"value": "nested-" + "dict-111", "deeper": {"v": ["nested-" + "dict-222", 77123000 + 456]}}})
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "nested-dict-111", "nested-dict-222", "77123456")
+}
+
+func TestAnArrayOrObjectUnderASensitiveKeyInJSONTextIsRedactedByKey(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/json.star": `"""Prints JSON with arrays and objects under sensitive keys."""
+
+def verify(ctx, shell):
+    ctx.step("Print")
+    shell.run("printf '{\"token\": [\"%s-%s\", 4455%s], \"secret\" : {\"v\": \"%s-%s\", \"w\": [{\"x\": \"}]%s-%s\"}]}, \"after\": \"kept-%s\"}' arr tok-333 6677 obj tok-444 obj tok-555 sibling")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "arr-tok-333", "44556677", "obj-tok-444", "obj-tok-555")
+	_, finished := calls(t, res.RunDir)
+	if out := fmt.Sprint(finished[0].Result.(map[string]any)["stdout"]); !strings.Contains(out, `"after": "kept-sibling"`) {
+		t.Errorf("stdout %q lost the value under a key that is not sensitive", out)
+	}
+}

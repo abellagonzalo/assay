@@ -7,7 +7,8 @@
 //   - the value under every sensitive key (a header name, or a JSON or
 //     form key) by [REDACTED], in maps and in text that holds JSON or form
 //     data, and the value of every sensitive header in a `Name: value`
-//     line of text;
+//     line of text. Under a sensitive key, every value in a list, map,
+//     JSON array or JSON object is masked, however deep;
 //   - the userinfo of every URL, by [REDACTED].
 //
 // Redaction is best-effort: a value nobody registered, or one too short to
@@ -52,7 +53,9 @@ type Redactor struct {
 	// jsonText and formText match a sensitive key's value in JSON and in
 	// form text, and lineText a sensitive header's value in a
 	// `Name: value` line, as curl -v prints it or a server logs it.
-	jsonText, formText, lineText *regexp.Regexp
+	// jsonOpen matches a sensitive key in JSON text up to the bracket
+	// that opens the array or object under it.
+	jsonText, jsonOpen, formText, lineText *regexp.Regexp
 
 	values []registered
 	// forms are every form of every value, longest first, with the
@@ -81,7 +84,9 @@ func New(headers, keys []string) *Redactor {
 		}
 	}
 	all := alternation(slices.Collect(maps.Keys(r.keys)))
-	r.jsonText = regexp.MustCompile(`(?i)("(?:` + all + `)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|true|false)`)
+	jsonKey := `"(?:` + all + `)"\s*:\s*`
+	r.jsonText = regexp.MustCompile(`(?i)(` + jsonKey + `)(?:"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|true|false)`)
+	r.jsonOpen = regexp.MustCompile(`(?i)` + jsonKey + `[\[{]`)
 	r.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s])(?:` + all + `)=)[^&;\s"']+`)
 	hdrs := alternation(slices.Concat(DefaultHeaders, headers))
 	r.lineText = regexp.MustCompile(`(?im)((?:^|[ \t])(?:` + hdrs + `)[ \t]*:[ \t]*)[^\s][^\r\n]*`)
@@ -194,6 +199,7 @@ func (r *Redactor) String(s string) string {
 	}
 	if strings.Contains(s, "\"") {
 		s = r.jsonText.ReplaceAllString(s, `$1"`+Mask+`"`)
+		s = r.jsonContainers(s)
 	}
 	if strings.Contains(s, ":") {
 		s = r.lineText.ReplaceAllString(s, "${1}"+Mask)
@@ -205,6 +211,98 @@ func (r *Redactor) String(s string) string {
 		s = userinfo.ReplaceAllString(s, "${1}"+Mask+"@")
 	}
 	return s
+}
+
+// jsonContainers gives s with every value in each array and object under a
+// sensitive key in JSON text masked. A regexp cannot match balanced
+// brackets, so each one is scanned to the bracket that closes it, or to
+// the end of s when nothing does, as in a cut-short text.
+func (r *Redactor) jsonContainers(s string) string {
+	locs := r.jsonOpen.FindAllStringIndex(s, -1)
+	if locs == nil {
+		return s
+	}
+	var b strings.Builder
+	at := 0
+	for _, loc := range locs {
+		open := loc[1] - 1
+		if open < at {
+			continue // inside a container masked already
+		}
+		end := closing(s, open)
+		b.WriteString(s[at:open])
+		b.WriteString(maskJSON(s[open:end]))
+		at = end
+	}
+	b.WriteString(s[at:])
+	return b.String()
+}
+
+// closing gives the index just past the bracket that closes the one at
+// open in s, or len(s) when none does. Brackets in strings do not count.
+func closing(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			i = stringEnd(s, i) - 1
+		case '[', '{':
+			depth++
+		case ']', '}':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(s)
+}
+
+// stringEnd gives the index just past the JSON string that starts at the
+// quote at i in s, or len(s) when it is not closed.
+func stringEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '"':
+			return j + 1
+		}
+	}
+	return len(s)
+}
+
+// maskJSON gives the JSON text of an array or object with every value in
+// it, a string, number or bool, replaced by Mask. Keys and null are kept.
+func maskJSON(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == '"':
+			end := stringEnd(s, i)
+			if rest := strings.TrimLeft(s[end:], " \t\r\n"); strings.HasPrefix(rest, ":") {
+				b.WriteString(s[i:end]) // a key
+			} else {
+				b.WriteString(`"` + Mask + `"`)
+			}
+			i = end
+		case strings.IndexByte("[]{},: \t\r\n", c) >= 0:
+			b.WriteByte(c)
+			i++
+		default: // a number, true, false or null
+			end := i
+			for end < len(s) && strings.IndexByte("[]{},:\" \t\r\n", s[end]) < 0 {
+				end++
+			}
+			if s[i:end] == "null" {
+				b.WriteString("null")
+			} else {
+				b.WriteString(`"` + Mask + `"`)
+			}
+			i = end
+		}
+	}
+	return b.String()
 }
 
 // reference matches a config string that is one ${source:arg} reference.
@@ -309,8 +407,8 @@ func (r *Redactor) walk(v reflect.Value) reflect.Value {
 
 // mask gives what stands for e, the value under a sensitive key, and
 // whether it can stand there. Text becomes Mask. So does a number or bool
-// held where any type may stand. A list, which may hold several values,
-// has each value in it masked.
+// held where any type may stand. A list or a map, which may hold several
+// values, has each value in it masked, and a map keeps its keys.
 func (r *Redactor) mask(e reflect.Value) (reflect.Value, bool) {
 	if e.Kind() == reflect.Interface && !e.IsNil() {
 		// A number or bool cannot hold Mask, but a slot of any type can
@@ -349,15 +447,30 @@ func (r *Redactor) mask(e reflect.Value) (reflect.Value, bool) {
 		}
 		out := reflect.MakeSlice(e.Type(), e.Len(), e.Len())
 		for i := range e.Len() {
-			m, ok := r.mask(e.Index(i))
-			if !ok {
-				m = r.walk(e.Index(i))
-			}
-			out.Index(i).Set(m)
+			out.Index(i).Set(r.maskOrWalk(e.Index(i)))
+		}
+		return out, true
+	case reflect.Map:
+		if e.IsNil() {
+			return e, true
+		}
+		out := reflect.MakeMapWithSize(e.Type(), e.Len())
+		iter := e.MapRange()
+		for iter.Next() {
+			out.SetMapIndex(r.walk(iter.Key()), r.maskOrWalk(iter.Value()))
 		}
 		return out, true
 	}
 	return e, false
+}
+
+// maskOrWalk gives e masked, the value in a list or map under a sensitive
+// key, or redacted when it cannot be masked.
+func (r *Redactor) maskOrWalk(e reflect.Value) reflect.Value {
+	if m, ok := r.mask(e); ok {
+		return m
+	}
+	return r.walk(e)
 }
 
 // numberOrBool says whether k is the kind of a number or a bool.
