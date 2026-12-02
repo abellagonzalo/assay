@@ -89,7 +89,7 @@ func New(headers, keys []string) *Redactor {
 	// Whitespace in escaped JSON is escaped too, as \n, \r or \t.
 	space := `(?:\s|\\+[nrt])*`
 	r.jsonKey = regexp.MustCompile(`(?i)(\\*)"(?:` + all + `)(\\*)"` + space + `:` + space)
-	r.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s])(?:` + all + `)=)[^&;\s"']+`)
+	r.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s"'])(?:` + all + `)=)[^&;\s"'\\]+`)
 	hdrs := alternation(slices.Concat(DefaultHeaders, headers))
 	r.lineText = regexp.MustCompile(`(?im)((?:^|[ \t])(?:` + hdrs + `)[ \t]*:[ \t]*)[^\s][^\r\n]*`)
 	return r

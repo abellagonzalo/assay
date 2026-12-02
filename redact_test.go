@@ -521,3 +521,27 @@ def verify(ctx, shell):
 		}
 	}
 }
+
+func TestASensitiveFormKeyRightAfterAQuoteIsRedactedByKey(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/quoted.star": `"""Prints form data at the start of quoted strings."""
+
+def verify(ctx, shell):
+    ctx.step("Print")
+    shell.run(r"""printf '{"body": "password=qf-%s&a=b"}\nlog: "token=qf-%s"\nlog: '"'"'token=qf-%s'"'"'\n{"esc": "{\\"body\\": \\"password=qf-%s&a=kept-form\\"}"}\n' one two three four""")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "qf-one", "qf-two", "qf-three", "qf-four")
+	_, finished := calls(t, res.RunDir)
+	out := fmt.Sprint(finished[0].Result.(map[string]any)["stdout"])
+	for _, kept := range []string{"&a=b", "&a=kept-form"} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("stdout %q lost %s", out, kept)
+		}
+	}
+}
