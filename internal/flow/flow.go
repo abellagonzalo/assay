@@ -59,7 +59,9 @@ type Flow struct {
 	// steps are verify's ctx.step calls with a literal title, in source
 	// order.
 	steps []stepCall
-	prog  *starlark.Program
+	// helpers are the helper modules it loads, directly or through others.
+	helpers *helperSet
+	prog    *starlark.Program
 }
 
 // stepCall is a ctx.step call in a flow's source.
@@ -131,8 +133,9 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 			}
 		}
 	}
-	// load targets and resource paths are checked here once flows can
-	// load helpers and send resources.
+	// Resource paths are checked here once flows can send resources.
+	loader := newHelperLoader(root)
+	loader.checkLoads(c, tree)
 	secretDeclared := surfaces.Secret
 	if secretDeclared == nil {
 		secretDeclared = func(string) bool { return false }
@@ -152,7 +155,7 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 		return nil, uses, c.problems, nil
 	}
 	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: uses.Surfaces, Secrets: uses.Secrets,
-		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(tree, verifyPhase), prog: prog}, uses, c.problems, nil
+		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(tree, verifyPhase), helpers: loader.set, prog: prog}, uses, c.problems, nil
 }
 
 // stepCalls finds the ctx.step calls with a literal title in a phase's
@@ -287,7 +290,7 @@ type Result struct {
 // value of each secret in fl.Secrets. The flow's uids and random choices
 // derive from runID.
 func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface, secrets map[string]string) Result {
-	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets}
+	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets, modules: map[string]starlark.StringDict{}}
 	var res Result
 	res.Verdict, res.Reason, res.Kind = fl.runPhases(st, surfaces)
 
@@ -308,6 +311,7 @@ func (fl *Flow) thread(st *state) (thread *starlark.Thread, release func()) {
 	thread = &starlark.Thread{Name: fl.ID}
 	thread.SetMaxExecutionSteps(maxExecutionSteps)
 	thread.SetLocal(stateKey, st)
+	thread.Load = fl.loadModule(st)
 	ctx := st.ctx
 	stop := context.AfterFunc(ctx, func() { thread.Cancel(StopReason(ctx)) })
 	return thread, func() { stop() }
@@ -418,9 +422,11 @@ const stateKey = "assay.flow.state"
 
 // state is the per-flow run state the builtins share.
 type state struct {
-	ctx  context.Context
-	rec  *record.Recorder
-	file string // the flow file, relative to the repo root
+	// modules are the helper modules the run has executed, by module.
+	modules map[string]starlark.StringDict
+	ctx     context.Context
+	rec     *record.Recorder
+	file    string // the flow file, relative to the repo root
 	// identity mints the flow's uids and makes its random choices.
 	identity *identity
 	// secrets are the values of the secrets the flow reads.

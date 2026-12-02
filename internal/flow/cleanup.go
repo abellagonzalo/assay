@@ -55,6 +55,10 @@ func (c *ctxValue) deferBuiltin(thread *starlark.Thread, b *starlark.Builtin, ar
 		data.Kwargs = goKwargs
 	}
 	d.site = callerPos(thread)
+	// A helper's defer is recorded against the helper's file.
+	if f := d.site.Filename(); f != "" {
+		data.File = f
+	}
 	data.Line, data.Col = d.site.Line, d.site.Col
 	d.seq = c.st.emitWork(thread, evidence.DeferRegistered, data)
 	c.st.cleanups = append(c.st.cleanups, d)

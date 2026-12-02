@@ -591,7 +591,13 @@ func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow,
 		if err != nil {
 			return nil, flow.Uses{}, nil, err
 		}
-		problems = append(problems, found...)
+		// A helper several flows load is checked once per flow, and its
+		// problems are reported once.
+		for _, pr := range found {
+			if !slices.Contains(problems, pr) {
+				problems = append(problems, pr)
+			}
+		}
 		if f != nil {
 			flows = append(flows, f)
 		}

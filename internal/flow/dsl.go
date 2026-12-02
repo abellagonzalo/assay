@@ -159,6 +159,9 @@ func (c *ctxValue) step(thread *starlark.Thread, b *starlark.Builtin, args starl
 	if strings.TrimSpace(title) == "" {
 		return nil, fmt.Errorf("%s: title must not be empty", b.Name())
 	}
+	if inHelper(thread) {
+		return nil, fmt.Errorf("%s: a helper cannot open a step; the flow titles its steps, so call the helper from one", b.Name())
+	}
 	if err := notInPoll(thread, b.Name()); err != nil {
 		return nil, err
 	}

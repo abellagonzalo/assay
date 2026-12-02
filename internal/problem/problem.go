@@ -82,6 +82,13 @@ const (
 	HeaderNotLiteral Code = "header_not_literal"
 	HeaderAssigned   Code = "header_assigned"
 
+	// Helpers a flow loads.
+	HelperPath      Code = "helper_path"
+	HelperMissing   Code = "helper_missing"
+	HelperName      Code = "helper_name"
+	HelperDocstring Code = "helper_docstring"
+	HelperCycle     Code = "helper_cycle"
+
 	// Use of surfaces, checked against their surface types' schemas.
 	UnknownPrimitive Code = "unknown_primitive"
 	UnknownParam     Code = "unknown_param"
@@ -173,6 +180,11 @@ var Registry = []Info{
 	{HeaderTags, e, "flow(tags=) is not a list of distinct non-empty strings without spaces or commas"},
 	{HeaderNotLiteral, e, "a flow(...) argument is not a literal"},
 	{HeaderAssigned, e, "flow = flow(...) hides the header; call flow(...) on its own line"},
+	{HelperPath, e, "a load() target that is not @helpers/<file>.star, a clean path under .assay/helpers/"},
+	{HelperMissing, e, "a load() names a helper file that does not exist"},
+	{HelperName, e, "a load() names something the helper does not define at top level, or a private name"},
+	{HelperDocstring, e, "a public helper function, one whose name does not start with _, has no docstring"},
+	{HelperCycle, e, "helpers load each other in a cycle"},
 	{UnknownPrimitive, e, "a call or attribute names no primitive of the surface's type"},
 	{UnknownParam, e, "a keyword argument names no parameter of the primitive or method"},
 	{MissingParam, e, "a required parameter of the primitive or method is not passed"},

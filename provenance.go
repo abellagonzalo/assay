@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/flow"
 )
 
 // modulePath is the assay module's path.
@@ -94,6 +95,12 @@ func (p *Project) sources(ids []string) []evidence.Source {
 		}
 		sum := sha256.Sum256(data)
 		out = append(out, evidence.Source{File: filepath.ToSlash(rel), SHA256: hex.EncodeToString(sum[:])})
+		// The helpers it loads follow, once each however many flows load them.
+		for _, h := range flow.HelperSources(p.root, p.flowPath(id)) {
+			if !slices.Contains(out, h) {
+				out = append(out, h)
+			}
+		}
 	}
 	return out
 }
