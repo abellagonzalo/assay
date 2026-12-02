@@ -545,3 +545,27 @@ def verify(ctx, shell):
 		}
 	}
 }
+
+func TestASensitiveFormValueWithABackslashIsRedactedInFull(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/backslash.star": `"""Prints a form value that holds a backslash."""
+
+def verify(ctx, shell):
+    ctx.step("Print")
+    shell.run(r"""printf 'a=b&password=bs-%s\\cd-tail&x=y\n' one""")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "bs-one", "cd-tail")
+	_, finished := calls(t, res.RunDir)
+	out := fmt.Sprint(finished[0].Result.(map[string]any)["stdout"])
+	for _, kept := range []string{"a=b&", "&x=y"} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("stdout %q lost %s", out, kept)
+		}
+	}
+}
