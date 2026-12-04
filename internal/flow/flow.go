@@ -17,6 +17,7 @@ import (
 	"github.com/abellagonzalo/assay/evidence"
 	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
+	"github.com/abellagonzalo/assay/internal/redact"
 )
 
 // maxExecutionSteps bounds the Starlark work one flow may do. It is a backstop against
@@ -531,6 +532,12 @@ func (st *state) closeStep() {
 // a call. Work done in verify before its first ctx.step opens an implicit
 // untitled step, with a warning located at the builtin's caller.
 func (st *state) emitWork(thread *starlark.Thread, t evidence.Type, payload any) int64 {
+	return st.emitWorkWith(thread, st.rec.Redactor, t, payload)
+}
+
+// emitWorkWith is emitWork redacting the event with redactor in place of
+// the run's own.
+func (st *state) emitWorkWith(thread *starlark.Thread, redactor *redact.Redactor, t evidence.Type, payload any) int64 {
 	if !st.inStep && st.rec.Phase == verifyPhase {
 		pos := callerPos(thread)
 		st.rec.Emit(evidence.Problem, ptr(problem.New(problem.ImplicitStep, st.file, pos,
@@ -538,5 +545,5 @@ func (st *state) emitWork(thread *starlark.Thread, t evidence.Type, payload any)
 			"start verify with ctx.step(\"…\") to title its first step")))
 		st.openStep("", pos)
 	}
-	return st.rec.Emit(t, payload)
+	return st.rec.EmitWith(redactor, t, payload)
 }

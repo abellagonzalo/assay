@@ -132,7 +132,19 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	for k, a := range goArgs {
 		recorded[k] = a
 	}
-	seq := st.emitWork(thread, evidence.CallStarted, &evidence.CallStartedData{
+	redactor := st.rec.Redactor
+	// The call's own redact= keys are sensitive in its evidence alone. A
+	// value under one of them, sent or obtained, is registered before the
+	// event that holds it is written, so neither that event nor later
+	// evidence, such as a response that echoes it, holds it.
+	callRedactor := redactor.With(keys)
+	registerUnder := func(v any) {
+		for _, value := range redact.Under(keys, v) {
+			redactor.Add(name, value)
+		}
+	}
+	registerUnder(goArgs)
+	seq := st.emitWorkWith(thread, callRedactor, evidence.CallStarted, &evidence.CallStartedData{
 		Surface: v.s.Name, Type: v.s.Type.Name, Primitive: p.Name, Args: recorded,
 	})
 	st.noteCall(seq)
@@ -140,9 +152,6 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
 	defer cancel()
-	redactor := st.rec.Redactor
-	// The call's own redact= keys are sensitive in its evidence alone.
-	callRedactor := redactor.With(keys)
 	c := surface.NewCall(ctx, v.s.Instance, goArgs, surface.Redaction{
 		Register:  func(value string) { redactor.Add(name, value) },
 		Sensitive: callRedactor.Sensitive,
@@ -190,11 +199,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	default:
 		finished.Error = err.Error()
 	}
-	// A value under one of the call's keys is registered before its
-	// call_finished is written, so neither it nor later evidence holds it.
-	for _, value := range redact.Under(keys, finished) {
-		redactor.Add(name, value)
-	}
+	registerUnder(finished)
 	st.rec.FinishWith(callRedactor, evidence.CallFinished, start, finished)
 
 	switch {

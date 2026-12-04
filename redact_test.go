@@ -824,3 +824,90 @@ def verify(ctx, vault):
 		t.Errorf("the call given redact= records %s", got)
 	}
 }
+
+func TestRedactKeysKeepAValueTheCallSendsOutOfItsEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		// Echoes what it was sent under keys that are not sensitive.
+		_ = json.NewEncoder(w).Encode(map[string]any{"seen": r.Header.Get("X-Session"), "got": body["session"]})
+	}))
+	t.Cleanup(srv.Close)
+	root := project(t, map[string]string{
+		"config.yaml": `version: 1
+defaults: { environment: local }
+surfaces:
+  api: { type: http }
+environments:
+  local:
+    api: { base_url: "` + srv.URL + `" }
+`,
+		"flows/send.star": `"""Sends values under the call's own redact keys."""
+
+def verify(ctx, api):
+    ctx.step("Send")
+    api.post("/", headers = {"X-Session": "hdr-sent-" + "3131"}, json = {"session": "json-sent-" + "4141", "user": "visible-user"}, redact = ["x-session", "SESSION"])
+    ctx.step("Use")
+    ctx.log("sent", ["hdr-sent-" + "3131", "json-sent-" + "4141"])
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "hdr-sent-3131", "json-sent-4141")
+	if found := leaks(t, res.RunDir, "visible-user"); len(found) == 0 {
+		t.Error("a value not under a redact= key was redacted")
+	}
+	started, _ := calls(t, res.RunDir)
+	if got := fmt.Sprint(started[0].Args["redact"]); got != "[x-session SESSION]" {
+		t.Errorf("call_started args redact = %s, want [x-session SESSION]", got)
+	}
+	if got := runFinished(t, res.RunDir).Redactions; got["api.post"] == 0 {
+		t.Errorf("redactions = %v, want some under api.post", got)
+	}
+}
+
+func TestRedactKeysRegisterAValueTheCallSends(t *testing.T) {
+	assay.AddSurfaceType(t, &surface.Type{
+		Name:   "vault",
+		Config: struct{}{},
+		Open:   func(context.Context, surface.Binding) (surface.Instance, error) { return nopInstance{}, nil },
+		Primitives: []surface.Primitive{{
+			Name:   "store",
+			Params: []surface.Param{{Name: "data", Kind: surface.Map}},
+			Func: func(c *surface.Call) (any, error) {
+				// Echoes what it was sent under a key that is not sensitive.
+				return map[string]any{"stored": c.Arg("data").(map[string]any)["sid"]}, nil
+			},
+		}},
+	})
+	root := project(t, map[string]string{
+		"config.yaml": "version: 1\nsurfaces:\n  vault: { type: vault }\nenvironments:\n  local:\n    vault: {}\n",
+		"flows/store.star": `"""Sends a value under the call's own redact key."""
+
+def verify(ctx, vault):
+    ctx.step("Store")
+    vault.store({"sid": "custom-sent-" + "5252", "pin": "x9z"}, redact = ["sid", "pin"])
+    ctx.step("Use")
+    ctx.log("sent", ["custom-sent-" + "5252", "x9z"])
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{Env: "local"})
+
+	passes(t, res)
+	noLeaks(t, res, "custom-sent-5252")
+	started, _ := calls(t, res.RunDir)
+	if got := fmt.Sprint(started[0].Args["data"]); strings.Contains(got, "x9z") {
+		t.Errorf("call_started args data = %s, holds x9z, which is under a redact= key", got)
+	}
+	// "x9z" is masked under its key, but too short to register.
+	if found := leaks(t, res.RunDir, "x9z"); len(found) == 0 {
+		t.Error("a value under the minimum length was registered; the later log of it is redacted")
+	}
+	if got := runFinished(t, res.RunDir).Redactions; got["vault.store"] == 0 {
+		t.Errorf("redactions = %v, want some under vault.store", got)
+	}
+}

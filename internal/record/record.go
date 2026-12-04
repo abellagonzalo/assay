@@ -59,7 +59,14 @@ func Create(runDir string, redactor *redact.Redactor, onEvent func(evidence.Even
 // Emit records an event of type t with the current context and returns its
 // seq.
 func (r *Recorder) Emit(t evidence.Type, payload any) int64 {
-	return r.write(r.Redactor, evidence.Event{Type: t, Payload: payload})
+	return r.EmitWith(r.Redactor, t, payload)
+}
+
+// EmitWith is Emit redacting the event with redactor in place of the
+// Recorder's own, such as one that also treats a call's own keys as
+// sensitive.
+func (r *Recorder) EmitWith(redactor *redact.Redactor, t evidence.Type, payload any) int64 {
+	return r.write(redactor, evidence.Event{Type: t, Payload: payload})
 }
 
 // Finish records a *_finished event whose matching *_started happened at
