@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/leftover"
 )
 
 // Summarize gives the one-line form of a call of a surface type's
@@ -19,9 +20,11 @@ type Summarize func(surfaceType, primitive string, args map[string]any, result a
 
 // Markdown renders run as a Markdown report: a header, the findings, any
 // pre-flight problems, a summary table and a section per flow. Every item
-// carries the anchor of the event it renders, e<seq>.
+// carries the anchor of the event it renders, e<seq>. A run with no
+// run_finished renders as incomplete, and each cleanup with no recorded
+// outcome as an "outcome unknown" finding listing its leftovers.
 func Markdown(run *evidence.Run, summarize Summarize) []byte {
-	r := &markdown{summarize: summarize, events: map[int64]evidence.Event{}}
+	r := &markdown{run: run, summarize: summarize, events: map[int64]evidence.Event{}, minted: map[string][]string{}, cleaned: map[int64]bool{}}
 	r.index(run.Events)
 	r.header()
 	r.findings()
@@ -35,6 +38,7 @@ func Markdown(run *evidence.Run, summarize Summarize) []byte {
 
 type markdown struct {
 	b         strings.Builder
+	run       *evidence.Run
 	summarize Summarize
 	events    map[int64]evidence.Event
 
@@ -43,6 +47,13 @@ type markdown struct {
 	problems      []evidence.Event
 	findingEvents []evidence.Event
 	flows         []*flowEvents
+
+	// minted are the uids each flow minted, in order; defers are the
+	// defer_registered events, and cleaned the seqs of those a
+	// cleanup_finished gives the outcome of.
+	minted  map[string][]string
+	defers  []evidence.Event
+	cleaned map[int64]bool
 }
 
 // flowEvents are the events of one flow, in order.
@@ -70,6 +81,14 @@ func (r *markdown) index(events []evidence.Event) {
 			continue
 		case evidence.Finding:
 			r.findingEvents = append(r.findingEvents, e)
+		case evidence.DeferRegistered:
+			r.defers = append(r.defers, e)
+		}
+		switch d := e.Payload.(type) {
+		case *evidence.UIDData:
+			r.minted[e.Flow] = append(r.minted[e.Flow], d.UID)
+		case *evidence.CleanupFinishedData:
+			r.cleaned[d.Defer] = true
 		}
 		if e.Flow == "" {
 			continue
@@ -174,22 +193,52 @@ func (r *markdown) insecure() {
 
 func (r *markdown) findings() {
 	r.p("## Findings\n\n")
-	if len(r.findingEvents) == 0 {
+	var unknown []evidence.Event
+	for _, e := range r.defers {
+		if !r.cleaned[e.Seq] {
+			unknown = append(unknown, e)
+		}
+	}
+	if len(r.findingEvents) == 0 && len(unknown) == 0 {
 		r.p("None.\n\n")
 		return
 	}
 	for _, e := range r.findingEvents {
 		fd := e.Payload.(*evidence.FindingData)
 		r.p("- %s**e%d** %s: %s\n", anchor(e.Seq), e.Seq, flowLink(e.Flow), r.finding(fd))
-		if len(fd.Leftovers) > 0 {
-			var codes []string
-			for _, l := range fd.Leftovers {
-				codes = append(codes, code(l))
-			}
-			r.p("  - Leftovers: %s\n", strings.Join(codes, ", "))
-		}
+		r.leftovers(fd.Leftovers)
+	}
+	// A cleanup with no recorded outcome is one a killed run never got
+	// to, or was running when it died: what it was to undo may remain.
+	for _, e := range unknown {
+		dr := e.Payload.(*evidence.DeferRegisteredData)
+		r.p("- %s: cleanup %s (registered %s) outcome unknown: %s\n", flowLink(e.Flow), r.cleanupCall(dr), cite(e.Seq), text("the evidence holds no cleanup_finished for it"))
+		r.leftovers(leftover.Find(r.minted[e.Flow], r.value(dr.Args), r.value(dr.Kwargs)))
 	}
 	r.p("\n")
+}
+
+// leftovers writes a finding's leftovers on a line of their own, if any.
+func (r *markdown) leftovers(uids []string) {
+	if len(uids) == 0 {
+		return
+	}
+	var codes []string
+	for _, l := range uids {
+		codes = append(codes, code(l))
+	}
+	r.p("  - Leftovers: %s\n", strings.Join(codes, ", "))
+}
+
+// value gives v, or the list or dict an artifact v refers to when it can
+// be read; otherwise v as it is.
+func (r *markdown) value(v any) any {
+	if a, ok := v.(evidence.Artifact); ok && a.JSON {
+		if read, err := r.run.ReadValue(a); err == nil {
+			return read
+		}
+	}
+	return v
 }
 
 // finding gives a finding as one line: for a cleanup, the call it would
@@ -200,6 +249,23 @@ func (r *markdown) finding(fd *evidence.FindingData) string {
 	if !ok || !ok2 {
 		return text(oneLine(fd.Message))
 	}
+	how := map[evidence.CleanupOutcome]string{
+		evidence.CleanupFailed:      "failed at",
+		evidence.CleanupNotFinished: "was cut short at",
+		evidence.CleanupNotRun:      "did not run, see",
+	}[cf.Outcome]
+	if how == "" {
+		how = string(cf.Outcome) + " at"
+	}
+	line := fmt.Sprintf("cleanup %s (registered %s) %s %s", r.cleanupCall(dr), cite(fd.Defer), how, cite(fd.Cleanup))
+	if cf.Error != "" {
+		line += ": " + text(oneLine(cf.Error))
+	}
+	return line
+}
+
+// cleanupCall gives, as inline code, the call a registered cleanup makes.
+func (r *markdown) cleanupCall(dr *evidence.DeferRegisteredData) string {
 	var args []string
 	if list, ok := dr.Args.([]any); ok {
 		for _, a := range list {
@@ -215,20 +281,7 @@ func (r *markdown) finding(fd *evidence.FindingData) string {
 	} else if dr.Kwargs != nil {
 		args = append(args, "**"+compact(dr.Kwargs))
 	}
-	call := code(dr.Name + "(" + strings.Join(args, ", ") + ")")
-	how := map[evidence.CleanupOutcome]string{
-		evidence.CleanupFailed:      "failed at",
-		evidence.CleanupNotFinished: "was cut short at",
-		evidence.CleanupNotRun:      "did not run, see",
-	}[cf.Outcome]
-	if how == "" {
-		how = string(cf.Outcome) + " at"
-	}
-	line := fmt.Sprintf("cleanup %s (registered %s) %s %s", call, cite(fd.Defer), how, cite(fd.Cleanup))
-	if cf.Error != "" {
-		line += ": " + text(oneLine(cf.Error))
-	}
-	return line
+	return code(dr.Name + "(" + strings.Join(args, ", ") + ")")
 }
 
 // preflightFailed says the run ended with a failed pre-flight.

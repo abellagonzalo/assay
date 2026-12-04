@@ -9,6 +9,7 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/leftover"
 )
 
 // deferred is one cleanup a flow registered with ctx.defer.
@@ -110,7 +111,7 @@ func (st *state) recordFinding(d deferred, seq int64, res *evidence.CleanupFinis
 		Defer:     d.seq,
 		Cleanup:   seq,
 		Outcome:   res.Outcome,
-		Leftovers: leftovers(st.identity.minted, d.recorded),
+		Leftovers: leftover.Find(st.identity.minted, d.recorded.Args, d.recorded.Kwargs),
 	}
 	st.rec.Emit(evidence.Finding, &f)
 	return f
@@ -134,57 +135,4 @@ func (d deferred) call() string {
 		args = append(args, fmt.Sprintf("%s = %s", kv[0].(starlark.String).GoString(), kv[1].String()))
 	}
 	return d.fn.Name() + "(" + strings.Join(args, ", ") + ")"
-}
-
-// leftovers gives, in minting order, the uids in minted that appear in a
-// cleanup's recorded arguments, inside any string there. A uid ends in its
-// counter, so one followed by a digit is part of a longer uid, not itself.
-func leftovers(minted []string, d *evidence.DeferRegisteredData) []string {
-	var texts []string
-	var collect func(v any)
-	collect = func(v any) {
-		switch v := v.(type) {
-		case string:
-			texts = append(texts, v)
-		case []any:
-			for _, x := range v {
-				collect(x)
-			}
-		case map[string]any:
-			for k, x := range v {
-				texts = append(texts, k)
-				collect(x)
-			}
-		}
-	}
-	collect(d.Args)
-	collect(d.Kwargs)
-
-	var out []string
-	for _, uid := range minted {
-		for _, text := range texts {
-			if containsUID(text, uid) {
-				out = append(out, uid)
-				break
-			}
-		}
-	}
-	return out
-}
-
-// containsUID says whether uid occurs in text other than as the start of a
-// longer uid.
-func containsUID(text, uid string) bool {
-	for i := strings.Index(text, uid); i >= 0; {
-		end := i + len(uid)
-		if end == len(text) || text[end] < '0' || text[end] > '9' {
-			return true
-		}
-		j := strings.Index(text[i+1:], uid)
-		if j < 0 {
-			return false
-		}
-		i += 1 + j
-	}
-	return false
 }

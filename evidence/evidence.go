@@ -620,20 +620,29 @@ func ReadRun(dir string) (*Run, error) {
 }
 
 // ReadEvents reads events in the events.jsonl format, one JSON object per
-// line.
+// line. The engine ends every event with a newline, so a last line without
+// one that does not parse is an event a killed run was writing: it is
+// ignored, and the events before it are the run's valid prefix.
 func ReadEvents(r io.Reader) ([]Event, error) {
 	var events []Event
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 64*1024*1024)
-	for line := 1; sc.Scan(); line++ {
-		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
-			continue
+	br := bufio.NewReaderSize(r, 64*1024)
+	for line := 1; ; line++ {
+		data, err := br.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return events, err
 		}
-		var e Event
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return events, fmt.Errorf("line %d: %w", line, err)
+		if len(bytes.TrimSpace(data)) > 0 {
+			var e Event
+			if perr := json.Unmarshal(data, &e); perr != nil {
+				if err == io.EOF {
+					return events, nil
+				}
+				return events, fmt.Errorf("line %d: %w", line, perr)
+			}
+			events = append(events, e)
 		}
-		events = append(events, e)
+		if err == io.EOF {
+			return events, nil
+		}
 	}
-	return events, sc.Err()
 }
