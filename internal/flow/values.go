@@ -183,6 +183,8 @@ func fromStarlark(v starlark.Value) (any, error) {
 			out[string(k)] = g
 		}
 		return out, nil
+	case *resourceValue:
+		return v.r, nil
 	}
 	return nil, fmt.Errorf("cannot pass a %s to a surface", v.Type())
 }
@@ -263,6 +265,8 @@ func toEvidence(v any) any {
 		return out
 	case time.Duration:
 		return v.String()
+	case surface.Resource:
+		return map[string]any{"resource": v.Path, "size": int64(len(v.Content)), "sha256": v.SHA256}
 	}
 	return v
 }

@@ -76,7 +76,7 @@ var requestParams = []surface.Param{
 	{Name: "json", Kind: surface.Any, Desc: "a body sent as JSON"},
 	{Name: "body", Kind: surface.String | surface.Bytes, Desc: "a raw body"},
 	{Name: "form", Kind: surface.Map, Desc: "a URL-encoded form body, or the form fields sent with files="},
-	{Name: "files", Kind: surface.Map, Desc: `a multipart upload: field name → {"content": str|bytes, "filename"?, "content_type"?}`},
+	{Name: "files", Kind: surface.Map, Desc: `a multipart upload: field name → resource("@resources/<path>"), or {"content": str|bytes|resource, "filename"?, "content_type"?}; filename defaults to a resource's basename, else to the field name, and content_type to the type filename's extension implies, else application/octet-stream`},
 }
 
 // verb is the primitive for one HTTP method, named after it.
@@ -473,8 +473,11 @@ func encodeMultipart(primitive string, files map[string]any, form any) ([]byte, 
 	var parts []any
 	for _, field := range slices.Sorted(maps.Keys(files)) {
 		spec, ok := files[field].(map[string]any)
+		if r, isResource := files[field].(surface.Resource); isResource {
+			spec, ok = map[string]any{"content": r}, true
+		}
 		if !ok {
-			return nil, "", nil, filesError(primitive, field, "is not a dict")
+			return nil, "", nil, filesError(primitive, field, "is not a dict or a resource")
 		}
 		for k := range spec {
 			if k != "content" && k != "filename" && k != "content_type" {
@@ -482,15 +485,20 @@ func encodeMultipart(primitive string, files map[string]any, form any) ([]byte, 
 			}
 		}
 		var content []byte
+		// An inline entry has no path to take a file name from, so it
+		// defaults to the field name; a resource's is its basename.
+		filename := field
+		var resource *surface.Resource
 		switch c := spec["content"].(type) {
 		case string:
 			content = []byte(c)
 		case []byte:
 			content = c
+		case surface.Resource:
+			content, filename, resource = c.Content, c.Name(), &c
 		default:
-			return nil, "", nil, filesError(primitive, field, "needs content, a string or bytes")
+			return nil, "", nil, filesError(primitive, field, "needs content, a string, bytes or a resource")
 		}
-		filename := field
 		if spec["filename"] != nil {
 			s, ok := spec["filename"].(string)
 			if !ok {
@@ -519,9 +527,14 @@ func encodeMultipart(primitive string, files map[string]any, form any) ([]byte, 
 			"field": field, "filename": filename, "content_type": contentType,
 			"size": int64(len(content)), "sha256": hex.EncodeToString(sum[:]),
 		}
-		if utf8.Valid(content) {
+		switch {
+		case resource != nil:
+			// A resource is versioned in the repo, so its path and hash
+			// identify what was sent.
+			part["resource"] = resource.Path
+		case utf8.Valid(content):
 			part["content"] = string(content)
-		} else {
+		default:
 			part["content"] = content
 		}
 		parts = append(parts, part)
@@ -536,7 +549,7 @@ func encodeMultipart(primitive string, files map[string]any, form any) ([]byte, 
 
 func filesError(primitive, field, what string) error {
 	return surface.AuthorError("http.files", fmt.Sprintf("%s: files[%q] %s", primitive, field, what),
-		`pass {"content": str|bytes, "filename": …, "content_type": …}`)
+		`pass resource("@resources/<path>"), or {"content": str|bytes|resource, "filename": …, "content_type": …}`)
 }
 
 // scalar gives a query or form value as text.

@@ -130,7 +130,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 		recorded["redact"] = redactArg
 	}
 	for k, a := range goArgs {
-		recorded[k] = a
+		recorded[k] = toEvidence(a)
 	}
 	redactor := st.rec.Redactor
 	// The call's own redact= keys are sensitive in its evidence alone. A

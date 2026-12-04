@@ -43,7 +43,9 @@ type Flow struct {
 	ID   string
 	Path string
 	// File is Path relative to the repo root, as problems cite it.
-	File        string
+	File string
+	// root is the repo root, which resource paths resolve against.
+	root        string
 	Description string
 	// Timeout is the flow timeout its header sets, or 0 when it sets none.
 	Timeout time.Duration
@@ -134,7 +136,7 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 			}
 		}
 	}
-	// Resource paths are checked here once flows can send resources.
+	c.checkResources(root, tree)
 	loader := newHelperLoader(root)
 	loader.checkLoads(c, tree)
 	secretDeclared := surfaces.Secret
@@ -155,7 +157,7 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 	if c.blocking() {
 		return nil, uses, c.problems, nil
 	}
-	return &Flow{ID: id, Path: path, File: file, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: uses.Surfaces, Secrets: uses.Secrets,
+	return &Flow{ID: id, Path: path, File: file, root: root, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: uses.Surfaces, Secrets: uses.Secrets,
 		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(tree, verifyPhase), helpers: loader.set, prog: prog}, uses, c.problems, nil
 }
 
@@ -291,7 +293,7 @@ type Result struct {
 // value of each secret in fl.Secrets. The flow's uids and random choices
 // derive from runID.
 func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface, secrets map[string]string) Result {
-	st := &state{ctx: ctx, rec: rec, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets, modules: map[string]starlark.StringDict{}}
+	st := &state{ctx: ctx, rec: rec, root: fl.root, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets, modules: map[string]starlark.StringDict{}}
 	var res Result
 	res.Verdict, res.Reason, res.Kind = fl.runPhases(st, surfaces)
 
@@ -428,6 +430,7 @@ type state struct {
 	ctx     context.Context
 	rec     *record.Recorder
 	file    string // the flow file, relative to the repo root
+	root    string // the repo root
 	// identity mints the flow's uids and makes its random choices.
 	identity *identity
 	// secrets are the values of the secrets the flow reads.

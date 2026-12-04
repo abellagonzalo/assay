@@ -89,6 +89,10 @@ const (
 	HelperDocstring Code = "helper_docstring"
 	HelperCycle     Code = "helper_cycle"
 
+	// Resources a flow or helper names with resource().
+	ResourcePath    Code = "resource_path"
+	ResourceMissing Code = "resource_missing"
+
 	// Use of surfaces, checked against their surface types' schemas.
 	UnknownPrimitive Code = "unknown_primitive"
 	UnknownParam     Code = "unknown_param"
@@ -185,6 +189,8 @@ var Registry = []Info{
 	{HelperName, e, "a load() names something the helper does not define at top level, or a private name"},
 	{HelperDocstring, e, "a public helper function, one whose name does not start with _, has no docstring"},
 	{HelperCycle, e, "helpers load each other in a cycle"},
+	{ResourcePath, e, "a literal resource() path that is not @resources/<path>, a clean path under .assay/resources/"},
+	{ResourceMissing, e, "a literal resource() path names no file under .assay/resources/"},
 	{UnknownPrimitive, e, "a call or attribute names no primitive of the surface's type"},
 	{UnknownParam, e, "a keyword argument names no parameter of the primitive or method"},
 	{MissingParam, e, "a required parameter of the primitive or method is not passed"},

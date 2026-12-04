@@ -7,7 +7,9 @@ package surface
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"path"
 )
 
 // Type is a surface type, such as terminal or http.
@@ -197,3 +199,30 @@ func (c *Call) Record(key string, value any) {
 
 // Detail returns what Record added.
 func (c *Call) Detail() map[string]any { return c.detail }
+
+// Resource is a file under .assay/resources/ that a flow passes with
+// resource("@resources/<path>"), such as a file to upload. It reaches a
+// primitive as this value wherever the flow put it inside a list or dict
+// argument. The engine records a resource in evidence as its path, size and
+// sha256, never its content.
+type Resource struct {
+	// Path is the path the flow named it by, e.g. "@resources/inv.pdf".
+	Path string
+	// Content is the file's bytes, read when the flow called resource().
+	Content []byte
+	// SHA256 is the hex sha256 of Content.
+	SHA256 string
+}
+
+// Name is the resource's file name: the last element of its path.
+func (r Resource) Name() string { return path.Base(r.Path) }
+
+// String gives the resource as a flow wrote it, without its content.
+func (r Resource) String() string { return fmt.Sprintf("resource(%q)", r.Path) }
+
+// MarshalJSON refuses to encode a resource: one sent where a surface takes
+// only plain values, such as in an HTTP json= body, is an author's mistake,
+// and encoding it would send and record its content.
+func (r Resource) MarshalJSON() ([]byte, error) {
+	return nil, fmt.Errorf("%s can be sent only where a surface takes a resource, such as http's files=", r)
+}

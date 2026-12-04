@@ -18,12 +18,13 @@ import (
 // predeclared holds the globals every flow sees besides the Starlark
 // universe.
 var predeclared = starlark.StringDict{
-	"expect": starlark.NewBuiltin("expect", expectBuiltin),
-	"struct": starlark.NewBuiltin("struct", starlarkstruct.Make),
-	"fail":   starlark.NewBuiltin("fail", failBuiltin),
-	"poll":   starlark.NewBuiltin("poll", pollBuiltin),
-	"flow":   starlark.NewBuiltin(headerName, headerBuiltin),
-	"time":   timeModule(),
+	"expect":   starlark.NewBuiltin("expect", expectBuiltin),
+	"struct":   starlark.NewBuiltin("struct", starlarkstruct.Make),
+	"fail":     starlark.NewBuiltin("fail", failBuiltin),
+	"poll":     starlark.NewBuiltin("poll", pollBuiltin),
+	"flow":     starlark.NewBuiltin(headerName, headerBuiltin),
+	"resource": starlark.NewBuiltin("resource", resourceBuiltin),
+	"time":     timeModule(),
 }
 
 // timeModule is Starlark's time module without time.now: a flow reads the
