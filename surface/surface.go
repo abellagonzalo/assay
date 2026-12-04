@@ -1,7 +1,7 @@
 // Package surface is the extension point for surface types. A surface type
 // declares its config, how to open it per run, and the primitives it offers
-// flows; the engine does everything else (Starlark conversion, check= and
-// timeout=, call events) the same way for every surface type. The built-in
+// flows; the engine does everything else (Starlark conversion, check=,
+// timeout= and redact=, call events) the same way for every surface type. The built-in
 // surface types under surfaces/ use only this package.
 package surface
 
@@ -49,8 +49,8 @@ type Instance interface {
 }
 
 // Primitive is one operation a surface type offers flows, such as
-// terminal's run. The engine adds check= and timeout= to every primitive;
-// Params must not declare them.
+// terminal's run. The engine adds check=, timeout= and redact= to every
+// primitive; Params must not declare them.
 type Primitive struct {
 	Name   string
 	Params []Param
@@ -170,8 +170,9 @@ func (c *Call) Redact(value string) {
 	}
 }
 
-// Sensitive says whether the run redacts the value under a header name,
-// or a JSON or form key, called name, whatever the value.
+// Sensitive says whether the call's evidence redacts the value under a
+// header name, or a JSON or form key, called name, whatever the value: a
+// sensitive key of the run, or one the call was given with redact=.
 func (c *Call) Sensitive(name string) bool {
 	return c.redaction.Sensitive != nil && c.redaction.Sensitive(name)
 }

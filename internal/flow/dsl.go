@@ -121,7 +121,10 @@ func (c *ctxValue) secret(thread *starlark.Thread, b *starlark.Builtin, args sta
 
 // redact registers a value the flow obtained at run time for redaction,
 // and gives it back unchanged. Evidence recorded before the call is not
-// rewritten, and a value under redact.MinLen bytes is not redacted.
+// rewritten, so the call that obtained the value has recorded it already:
+// to keep a token a call returns out of that call's evidence too, give the
+// call the key it comes under, as in api.post("/login", redact=["jwt"]).
+// A value under redact.MinLen bytes is not redacted.
 func (c *ctxValue) redact(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var value starlark.Value
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &value); err != nil {

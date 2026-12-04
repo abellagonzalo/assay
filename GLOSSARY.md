@@ -44,6 +44,14 @@ _Avoid_: Connection, target, endpoint config
 A named sensitive value, such as a password or token, that the engine resolves at run time from outside the repo and keeps out of all evidence.
 _Avoid_: Credential, password, sensitive var
 
+**Sensitive key**:
+A header name, or a JSON or form key, whose value is masked wherever it appears in evidence; it comes from the defaults, the project's redaction config, or one call's `redact=`.
+_Avoid_: Secret key, redacted field
+
+**Registered value**:
+A value found at run time, such as a token a call returned, that is redacted wherever it appears in evidence written after it was registered.
+_Avoid_: Dynamic secret
+
 **Pre-flight**:
 The checks a run makes before any flow starts (configuration, bindings, flow sources, reachability), reporting every problem at once; if it fails, no flow runs.
 _Avoid_: Validation, dry run, health check

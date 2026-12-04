@@ -51,14 +51,27 @@ var DefaultKeys = []string{
 // Redactor redacts what is written as evidence. It is not safe for
 // concurrent use; flows run sequentially.
 type Redactor struct {
+	matcher
+	// lineText matches a sensitive header's value in a `Name: value` line,
+	// as curl -v prints it or a server logs it.
+	lineText *regexp.Regexp
+	headers  []string // the header names New was given
+
+	*registry // shared by every Redactor With gives
+}
+
+// matcher finds the value under a set of keys.
+type matcher struct {
 	keys map[string]bool // lowercased sensitive keys and header names
 	// jsonKey matches a sensitive key in JSON text, escaped or not, up to
 	// its value, with the backslashes before each of its quotes. formText
-	// matches a sensitive key's value in form text, and lineText a
-	// sensitive header's value in a `Name: value` line, as curl -v prints
-	// it or a server logs it.
-	jsonKey, formText, lineText *regexp.Regexp
+	// matches a sensitive key's value in form text.
+	jsonKey, formText *regexp.Regexp
+}
 
+// registry holds the registered values and how often each label's were
+// redacted.
+type registry struct {
 	values []registered
 	// forms are every form of every value, longest first, with the
 	// index of the value it is a form of.
@@ -79,20 +92,47 @@ type form struct {
 // New gives a Redactor that treats as sensitive the default header names
 // and keys, and the given ones.
 func New(headers, keys []string) *Redactor {
-	r := &Redactor{keys: map[string]bool{}, counts: map[string]int{}}
-	for _, k := range slices.Concat(DefaultHeaders, DefaultKeys, headers, keys) {
+	r := build(headers, slices.Concat(DefaultKeys, keys))
+	r.registry = &registry{counts: map[string]int{}}
+	return r
+}
+
+// build gives a Redactor, with no registry, that treats as sensitive the
+// default header names, and headers and keys.
+func build(headers, keys []string) *Redactor {
+	hdrs := alternation(slices.Concat(DefaultHeaders, headers))
+	return &Redactor{
+		matcher:  newMatcher(slices.Concat(DefaultHeaders, headers, keys)),
+		lineText: regexp.MustCompile(`(?im)((?:^|[ \t])(?:` + hdrs + `)[ \t]*:[ \t]*)[^\s][^\r\n]*`),
+		headers:  headers,
+	}
+}
+
+func newMatcher(names []string) matcher {
+	m := matcher{keys: map[string]bool{}}
+	for _, k := range names {
 		if k != "" {
-			r.keys[strings.ToLower(k)] = true
+			m.keys[strings.ToLower(k)] = true
 		}
 	}
-	all := alternation(slices.Collect(maps.Keys(r.keys)))
+	all := alternation(slices.Collect(maps.Keys(m.keys)))
 	// Whitespace in escaped JSON is escaped too, as \n, \r or \t.
 	space := `(?:\s|\\+[nrt])*`
-	r.jsonKey = regexp.MustCompile(`(?i)(\\*)"(?:` + all + `)(\\*)"` + space + `:` + space)
-	r.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s"'])(?:` + all + `)=)(?:[^&;\s"'\\]|\\[^"'])+`)
-	hdrs := alternation(slices.Concat(DefaultHeaders, headers))
-	r.lineText = regexp.MustCompile(`(?im)((?:^|[ \t])(?:` + hdrs + `)[ \t]*:[ \t]*)[^\s][^\r\n]*`)
-	return r
+	m.jsonKey = regexp.MustCompile(`(?i)(\\*)"(?:` + all + `)(\\*)"` + space + `:` + space)
+	m.formText = regexp.MustCompile(`(?i)((?:^|[?&;\s"'])(?:` + all + `)=)(?:[^&;\s"'\\]|\\[^"'])+`)
+	return m
+}
+
+// With gives a Redactor that also treats keys as sensitive, for the
+// evidence of one call. It shares r's registered values and counts: a
+// value either registers is redacted by both. r is left as it was.
+func (r *Redactor) With(keys []string) *Redactor {
+	if r == nil || len(keys) == 0 {
+		return r
+	}
+	w := build(r.headers, slices.Concat(slices.Collect(maps.Keys(r.keys)), keys))
+	w.registry = r.registry
+	return w
 }
 
 // alternation gives a regexp alternation that matches any of names, in
@@ -225,47 +265,67 @@ func (r *Redactor) String(s string) string {
 // with 2^n-1 backslashes before the quote. So the backslashes before a
 // quote give its level, and a key's value is scanned at its key's level.
 func (r *Redactor) jsonKeys(s string) string {
-	locs := r.jsonKey.FindAllStringSubmatchIndex(s, -1)
-	if locs == nil {
+	spans := r.jsonValues(s)
+	if spans == nil {
 		return s
 	}
 	var b strings.Builder
 	at := 0
-	for _, m := range locs {
-		if m[0] < at {
-			continue // inside a value masked already
+	for _, v := range spans {
+		b.WriteString(s[at:v.start])
+		if v.composite {
+			b.WriteString(maskJSON(s[v.start:v.end], v.level))
+		} else {
+			b.WriteString(maskedAt(v.level))
 		}
-		n, closeLevel := level(m[3]-m[2]), level(m[5]-m[4])
+		at = v.end
+	}
+	b.WriteString(s[at:])
+	return b.String()
+}
+
+// span is where a value under a key is in a text, and the level its JSON
+// is escaped at. A composite value is an array or an object.
+type span struct {
+	start, end, level int
+	composite         bool
+}
+
+// jsonValues gives where the value under every key m matches in JSON text
+// s is, in order, leaving out those inside a value given already.
+func (m *matcher) jsonValues(s string) []span {
+	var out []span
+	at := 0
+	for _, loc := range m.jsonKey.FindAllStringSubmatchIndex(s, -1) {
+		if loc[0] < at {
+			continue // inside a value given already
+		}
+		n, closeLevel := level(loc[3]-loc[2]), level(loc[5]-loc[4])
 		if closeLevel != n {
 			continue // the key's quotes are not of one level
 		}
-		v, end := m[1], -1
-		var masked string
+		v, end := loc[1], -1
+		composite := false
 		switch {
 		case v == len(s):
 		case s[v] == '[' || s[v] == '{':
-			end = closing(s, v, n)
-			masked = maskJSON(s[v:end], n)
+			end, composite = closing(s, v, n), true
 		case s[v] == '\\' || s[v] == '"':
 			if q, lv, ok := quoteAt(s, v); ok && lv == n {
 				end = stringEnd(s, q-1, n)
-				masked = maskedAt(n)
 			}
 		default:
 			if sc := scalar.FindStringIndex(s[v:]); sc != nil {
 				end = v + sc[1]
-				masked = maskedAt(n)
 			}
 		}
 		if end < 0 {
 			continue
 		}
-		b.WriteString(s[at:v])
-		b.WriteString(masked)
+		out = append(out, span{start: v, end: end, level: n, composite: composite})
 		at = end
 	}
-	b.WriteString(s[at:])
-	return b.String()
+	return out
 }
 
 // scalar matches a JSON number or bool at the start of a text.
@@ -407,6 +467,105 @@ func isKey(s string) bool {
 		}
 	}
 	return false
+}
+
+// Under gives every string under one of keys in v, wherever Value would
+// mask it were keys sensitive: in a map, and in JSON and form text, also
+// JSON escaped inside a string. Under a key, every string in a list, map,
+// JSON array or JSON object counts. A string is given once, decoded from
+// its JSON escaping or form encoding; a number or bool is not given.
+func Under(keys []string, v any) []string {
+	if len(keys) == 0 || v == nil {
+		return nil
+	}
+	var out []string
+	add := func(s string) {
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	m := newMatcher(keys)
+	m.find(reflect.ValueOf(v), false, add)
+	return out
+}
+
+// find gives add every string under one of m's keys in v, or, when under
+// is set, every string in v.
+func (m *matcher) find(v reflect.Value, under bool, add func(string)) {
+	switch v.Kind() {
+	case reflect.String:
+		m.text(v.String(), under, add)
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			m.text(string(v.Bytes()), under, add)
+			return
+		}
+		fallthrough
+	case reflect.Array:
+		for i := range v.Len() {
+			m.find(v.Index(i), under, add)
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			k := iter.Key()
+			m.find(iter.Value(), under || k.Kind() == reflect.String && m.keys[strings.ToLower(k.String())], add)
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			m.find(v.Elem(), under, add)
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			m.find(v.Field(i), under, add)
+		}
+	}
+}
+
+// text gives add s, when it is under a key, or else every string under
+// one of m's keys in the JSON and form text in s.
+func (m *matcher) text(s string, under bool, add func(string)) {
+	if under {
+		add(s)
+	} else {
+		m.findText(s, add)
+	}
+}
+
+// findText gives add every string under one of m's keys in the JSON and
+// form text in s. A JSON value cut short is not given.
+func (m *matcher) findText(s string, add func(string)) {
+	if strings.Contains(s, "\"") {
+		for _, sp := range m.jsonValues(s) {
+			text, ok := unescape(s[sp.start:sp.end], sp.level)
+			var x any
+			if ok && json.Unmarshal([]byte(text), &x) == nil {
+				m.find(reflect.ValueOf(x), true, add)
+			}
+		}
+	}
+	if strings.Contains(s, "=") {
+		for _, loc := range m.formText.FindAllStringSubmatchIndex(s, -1) {
+			raw := s[loc[3]:loc[1]]
+			if d, err := url.QueryUnescape(raw); err == nil {
+				add(d)
+			} else {
+				add(raw)
+			}
+		}
+	}
+}
+
+// unescape gives text, JSON escaped n times, as plain JSON.
+func unescape(text string, n int) (string, bool) {
+	for range n {
+		var u string
+		if json.Unmarshal([]byte(`"`+text+`"`), &u) != nil {
+			return "", false
+		}
+		text = u
+	}
+	return text, true
 }
 
 // reference matches a config string that is one ${source:arg} reference.

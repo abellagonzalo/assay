@@ -1,6 +1,7 @@
 package assay_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/abellagonzalo/assay"
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/surface"
 )
 
 // leaks gives, for each of secrets found anywhere in the run directory
@@ -567,5 +569,258 @@ def verify(ctx, shell):
 		if !strings.Contains(out, kept) {
 			t.Errorf("stdout %q lost %s", out, kept)
 		}
+	}
+}
+
+func TestRedactKeysKeepAValueOutOfTheCallThatObtainedIt(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/obtain.star": `"""Obtains a session token and uses it."""
+
+def verify(ctx, shell):
+    ctx.step("Login")
+    tok = shell.run("printf '{\"session\":\"%s-%s\"}' sess obtained99", redact = ["session"]).json()["session"]
+    expect(tok, "the flow gets the real token").to_equal("sess-obtained99")
+    ctx.step("Use")
+    ctx.log("token is " + tok)
+    shell.run("printf '%s' " + tok)
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "sess-obtained99")
+	if got := runFinished(t, res.RunDir).Redactions; got["shell.run"] == 0 {
+		t.Errorf("redactions = %v, want some under shell.run", got)
+	}
+}
+
+func TestRedactKeysKeepATokenOutOfAnHTTPLoginAnSQLQueryAndEveryLaterUse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/login" {
+			fmt.Fprint(w, `{"jwt": "jwt-obtained-4242", "user": "qa"}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"seen": r.Header.Get("X-Session")})
+	}))
+	t.Cleanup(srv.Close)
+	dsn := postgresDB(t, "")
+	root := project(t, map[string]string{
+		"config.yaml": `version: 1
+defaults: { environment: local }
+surfaces:
+  shell: { type: terminal }
+  api: { type: http }
+  db: { type: sql }
+environments:
+  local:
+    shell: {}
+    api: { base_url: "` + srv.URL + `" }
+    db: { dsn: "` + dsn + `" }
+`,
+		"flows/obtain.star": `"""Obtains tokens from HTTP and SQL and uses them."""
+
+def verify(ctx, shell, api, db):
+    ctx.step("Login")
+    jwt = api.post("/login", json = {"user": "qa"}, redact = ["JWT"]).json()["jwt"]
+    expect(jwt, "the flow gets the real jwt").to_equal("jwt-obtained-4242")
+    row = db.query("SELECT 'sql-' || 'obtained-5151' AS api_secret, 'visible-col' AS other", redact = ["api_secret"]).rows[0]
+    expect(row["api_secret"], "the flow gets the real value").to_equal("sql-obtained-5151")
+    ctx.step("Use")
+    api.get("/whoami", headers = {"X-Session": jwt})
+    shell.run(["printf", "%s %s", jwt, row["api_secret"]])
+    ctx.log("used", {"jwt": jwt, "secret": row["api_secret"]})
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "jwt-obtained-4242", "sql-obtained-5151")
+	if found := leaks(t, res.RunDir, "visible-col"); len(found) == 0 {
+		t.Error("a column not named in redact= was redacted")
+	}
+	got := runFinished(t, res.RunDir).Redactions
+	for _, label := range []string{"api.post", "db.query"} {
+		if got[label] == 0 {
+			t.Errorf("redactions = %v, want some under %s", got, label)
+		}
+	}
+}
+
+func TestRedactKeysMatchEscapedJSONAndFormTextAndMaskArraysAndObjectsInFull(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/match.star": `"""Obtains values in escaped JSON, form text, arrays and objects."""
+
+def verify(ctx, shell):
+    ctx.step("Obtain")
+    shell.run(r"""printf '%s' '{"body": "{\"Sid\": \"esc-' 'sid-1\", \"keep\": \"kept-1\"}"}
+a=b&sid=form-' 'sid-2&c=kept-2
+{"sid": ["arr-' 'sid-3", {"x": "obj-' 'sid-4"}, 55667' '78, "abc"]}'""", redact = ["SID"])
+    ctx.step("Use")
+    ctx.log("seen", ["esc-" + "sid-1", "form-" + "sid-2", "arr-" + "sid-3", "obj-" + "sid-4", "abc"])
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "esc-sid-1", "form-sid-2", "arr-sid-3", "obj-sid-4", "5566778")
+	_, finished := calls(t, res.RunDir)
+	out := fmt.Sprint(finished[0].Result.(map[string]any)["stdout"])
+	for _, kept := range []string{`\"keep\": \"kept-1\"`, "&c=kept-2"} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("stdout %q lost %s", out, kept)
+		}
+	}
+	// "abc" is under the key, so masked, but too short to register.
+	if strings.Contains(out, `"abc"`) {
+		t.Errorf("stdout %q holds \"abc\", which is under the key", out)
+	}
+	if found := leaks(t, res.RunDir, `"abc"`); len(found) == 0 {
+		t.Error("a value under the minimum length was registered; the later log of it is redacted")
+	}
+}
+
+func TestRedactKeysApplyOnlyToTheCallTheyAreGivenTo(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/scope.star": `"""Gives a key to one call only."""
+
+def verify(ctx, shell):
+    ctx.step("Obtain")
+    shell.run("printf '{\"session\": \"scoped-%s\"}' one", redact = ["session"])
+    ctx.step("Other")
+    shell.run("printf '{\"session\": \"other-%s\"}' two")
+    ctx.log("logged", {"session": "logged-" + "three"})
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	noLeaks(t, res, "scoped-one")
+	for _, s := range []string{"other-two", "logged-three"} {
+		if found := leaks(t, res.RunDir, s); len(found) == 0 {
+			t.Errorf("%s was redacted, but its key was given to another call only", s)
+		}
+	}
+}
+
+func TestRedactKeysMaskTheResultOfAFailedCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"jwt": "jwt-failed-8181"}`)
+	}))
+	t.Cleanup(srv.Close)
+	root := project(t, map[string]string{
+		"config.yaml": `version: 1
+defaults: { environment: local }
+surfaces:
+  shell: { type: terminal }
+  api: { type: http }
+environments:
+  local:
+    shell: {}
+    api: { base_url: "` + srv.URL + `" }
+`,
+		"flows/fail.star": `"""Obtains tokens from calls that fail."""
+
+def verify(ctx, shell, api):
+    ctx.step("Unchecked")
+    res = shell.run("printf '{\"session\": \"fail-%s\"}' sess-7171; exit 3", check = False, redact = ["session"])
+    expect(res.json()["session"], "the flow gets the real value").to_equal("fail-sess-7171")
+    api.post("/login", check = False, redact = ["jwt"])
+    ctx.step("Checked")
+    api.post("/login", redact = ["jwt"])
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	if v := flowVerdict(t, res); v.Verdict != assay.VerdictFail {
+		t.Fatalf("verdict = %q (%s), want fail from the checked call", v.Verdict, v.Reason)
+	}
+	noLeaks(t, res, "fail-sess-7171", "jwt-failed-8181")
+}
+
+func TestRedactWantsAListOfKeyNames(t *testing.T) {
+	for name, arg := range map[string]string{"bare string": `str("session")`, "non-string key": `[str("session"), len("ab")]`} {
+		t.Run(name, func(t *testing.T) {
+			root := project(t, map[string]string{
+				"config.yaml": secretShellConfig("unused"),
+				"flows/shape.star": `"""Gives redact= the wrong shape."""
+
+def verify(ctx, shell):
+    ctx.step("Call")
+    shell.run("true", redact = ` + arg + `)
+`,
+			})
+
+			res := runWith(t, root, assay.RunOptions{})
+
+			v := flowVerdict(t, res)
+			if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor || !strings.Contains(v.Reason, `redact=["session"]`) {
+				t.Errorf("verdict = %q kind %q (%s), want an author error showing redact=[\"session\"]", v.Verdict, v.Kind, v.Reason)
+			}
+		})
+	}
+}
+
+func TestCallStartedRecordsTheRedactKeys(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused"),
+		"flows/args.star": `"""Gives a call redact keys."""
+
+def verify(ctx, shell):
+    ctx.step("Call")
+    shell.run("true", redact = ["session", "jwt"])
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	started, _ := calls(t, res.RunDir)
+	if got := fmt.Sprint(started[0].Args["redact"]); got != "[session jwt]" {
+		t.Errorf("call_started args redact = %s, want [session jwt]", got)
+	}
+}
+
+func TestACustomSurfaceTypeTakesRedactKeysAndSeesThemAsSensitive(t *testing.T) {
+	assay.AddSurfaceType(t, &surface.Type{
+		Name:   "vault",
+		Config: struct{}{},
+		Open:   func(context.Context, surface.Binding) (surface.Instance, error) { return nopInstance{}, nil },
+		Primitives: []surface.Primitive{{
+			Name: "lease",
+			Func: func(c *surface.Call) (any, error) {
+				return map[string]any{"lease": map[string]any{"sid": "custom-sid-2626"}, "sensitive": c.Sensitive("SID")}, nil
+			},
+		}},
+	})
+	root := project(t, map[string]string{
+		"config.yaml": "version: 1\nsurfaces:\n  vault: { type: vault }\nenvironments:\n  local:\n    vault: {}\n",
+		"flows/lease.star": `"""Leases from a custom surface type."""
+
+def verify(ctx, vault):
+    ctx.step("Lease")
+    expect(vault.lease()["sensitive"], "sid is not sensitive without redact=").to_equal(False)
+    r = vault.lease(redact = ["sid"])
+    expect(r["sensitive"], "sid is sensitive with redact=").to_equal(True)
+    expect(r["lease"]["sid"], "the flow gets the real value").to_equal("custom-sid-2626")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{Env: "local"})
+
+	passes(t, res)
+	_, finished := calls(t, res.RunDir)
+	if got := fmt.Sprint(finished[1].Result); strings.Contains(got, "custom-sid-2626") {
+		t.Errorf("the call given redact= records %s", got)
 	}
 }

@@ -110,8 +110,8 @@ func TestReassignedNamesAreNotChecked(t *testing.T) {
 
 func TestParamsReassignedOnceAreNotChecked(t *testing.T) {
 	cases := map[string]string{
-		"ctx":     "\"\"\"Reassigns ctx.\"\"\"\n\ndef verify(ctx, api):\n    ctx.step(\"s\")\n    ctx = api\n",
-		"surface": "\"\"\"Reassigns a surface.\"\"\"\n\ndef verify(ctx, shell, api):\n    ctx.step(\"s\")\n    shell.run(\"ls\")\n    shell = api\n",
+		"ctx":            "\"\"\"Reassigns ctx.\"\"\"\n\ndef verify(ctx, api):\n    ctx.step(\"s\")\n    ctx = api\n",
+		"surface":        "\"\"\"Reassigns a surface.\"\"\"\n\ndef verify(ctx, shell, api):\n    ctx.step(\"s\")\n    shell.run(\"ls\")\n    shell = api\n",
 		"local function": "\"\"\"Reassigns a local function's parameter.\"\"\"\n\ndef listing(shell, api):\n    shell.run(\"ls\")\n    shell = api\n\ndef verify(ctx, api):\n    ctx.step(\"s\")\n    listing(struct(run = lambda c: c), api)\n",
 	}
 	for name, src := range cases {
@@ -349,5 +349,22 @@ func TestDeferredPrimitiveArgumentsAreChecked(t *testing.T) {
 	wantProblem(t, checkSchema(t, "    d = api.delete\n    ctx.defer(d)\n"), "missing_param", flowFile, 6, 15)
 	if problems := checkSchema(t, "    ctx.defer(api.delete, \"/x\", timeout = \"5s\")\n    ctx.defer(api.delete, *[\"/x\"])\n"); len(problems) != 0 {
 		t.Fatalf("problems = %v, want none", problems)
+	}
+}
+
+func TestRedactThatIsNoListOfStringsIsAProblem(t *testing.T) {
+	for name, c := range map[string]struct {
+		arg string
+		col int
+	}{"bare string": {`"session"`, 30}, "non-string key": {`["session", 1]`, 42}} {
+		t.Run(name, func(t *testing.T) {
+			p := wantProblem(t, checkSchema(t, "    shell.run(\"ls\", redact = "+c.arg+")\n"), "param_type", flowFile, 5, c.col)
+			if !strings.Contains(p.Message+p.Hint, `redact=["session"]`) {
+				t.Errorf("problem = %+v, want it to show redact=[\"session\"]", p)
+			}
+		})
+	}
+	if problems := checkSchema(t, "    shell.run(\"ls\", redact = [\"session\"])\n"); len(problems) != 0 {
+		t.Fatalf("problems = %v, want none for a list of key names", problems)
 	}
 }

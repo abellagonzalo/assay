@@ -59,23 +59,30 @@ func Create(runDir string, redactor *redact.Redactor, onEvent func(evidence.Even
 // Emit records an event of type t with the current context and returns its
 // seq.
 func (r *Recorder) Emit(t evidence.Type, payload any) int64 {
-	return r.write(evidence.Event{Type: t, Payload: payload})
+	return r.write(r.Redactor, evidence.Event{Type: t, Payload: payload})
 }
 
 // Finish records a *_finished event whose matching *_started happened at
 // start, and returns its seq; start must carry a monotonic clock reading
 // (from time.Now).
 func (r *Recorder) Finish(t evidence.Type, start time.Time, payload any) int64 {
-	ms := time.Since(start).Milliseconds()
-	return r.write(evidence.Event{Type: t, DurationMS: &ms, Payload: payload})
+	return r.FinishWith(r.Redactor, t, start, payload)
 }
 
-func (r *Recorder) write(e evidence.Event) int64 {
+// FinishWith is Finish redacting the event with redactor in place of the
+// Recorder's own, such as one that also treats a call's own keys as
+// sensitive.
+func (r *Recorder) FinishWith(redactor *redact.Redactor, t evidence.Type, start time.Time, payload any) int64 {
+	ms := time.Since(start).Milliseconds()
+	return r.write(redactor, evidence.Event{Type: t, DurationMS: &ms, Payload: payload})
+}
+
+func (r *Recorder) write(redactor *redact.Redactor, e evidence.Event) int64 {
 	r.seq++
 	e.Seq = r.seq
 	e.TS = time.Now().UTC()
 	e.Flow, e.Phase, e.Step, e.Attempt = r.Flow, r.Phase, r.Step, r.Attempt
-	e = r.Redactor.Value(e).(evidence.Event)
+	e = redactor.Value(e).(evidence.Event)
 	e.Payload = r.externalize(e.Payload)
 	line, err := json.Marshal(e)
 	if err == nil {

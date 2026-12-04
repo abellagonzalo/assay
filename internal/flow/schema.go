@@ -37,10 +37,21 @@ type Env struct {
 // timeoutParam is the engine's timeout= on every primitive.
 var timeoutParam = surface.Param{Name: "timeout", Kind: surface.Duration}
 
+// redactParam is the engine's redact= on every primitive.
+var redactParam = surface.Param{Name: "redact", Kind: surface.List}
+
+// redactWants and redactHint say what redact= takes, statically and at
+// run time alike.
+const (
+	redactWants = `redact wants a list of key names, such as redact=["session"]`
+	redactHint  = `pass a list of key names, such as redact=["session"]`
+)
+
 // engineParams are the parameters the engine adds to every primitive.
 var engineParams = []surface.Param{
 	{Name: "check", Kind: surface.Bool},
 	timeoutParam,
+	redactParam,
 }
 
 // primitiveParams gives the parameters a call of p takes, the engine's
@@ -753,9 +764,14 @@ func paramList(params []surface.Param) []string {
 	return out
 }
 
-// checkArg checks a literal argument: its kind, and for the engine's
-// timeout= that it is positive, as the engine rejects any other.
+// checkArg checks a literal argument: its kind, for the engine's timeout=
+// that it is positive, as the engine rejects any other, and for its
+// redact= that it is a list of strings.
 func (c *checker) checkArg(fn string, p surface.Param, arg syntax.Expr) {
+	if p == redactParam {
+		c.checkRedact(fn, arg)
+		return
+	}
 	if !c.checkKind(fn, p, arg) || p != timeoutParam {
 		return
 	}
@@ -763,6 +779,30 @@ func (c *checker) checkArg(fn string, p surface.Param, arg syntax.Expr) {
 		start, _ := arg.Span()
 		c.add(problem.ParamValue, start, fmt.Sprintf("%s: timeout must be positive, got %s", fn, d),
 			`pass a positive duration such as "10s", or a number of seconds; leave timeout= out for the binding's default`)
+	}
+}
+
+// checkRedact checks a literal redact=: a list whose literal keys are
+// strings.
+func (c *checker) checkRedact(fn string, arg syntax.Expr) {
+	var list []syntax.Expr
+	switch e := arg.(type) {
+	case *syntax.ListExpr:
+		list = e.List
+	case *syntax.TupleExpr:
+		list = e.List
+	default:
+		if got, _ := literalKind(arg); got != 0 {
+			start, _ := arg.Span()
+			c.add(problem.ParamType, start, fmt.Sprintf("%s: %s, got %s", fn, redactWants, kindNames(got)), redactHint)
+		}
+		return
+	}
+	for _, k := range list {
+		if got, _ := literalKind(k); got != 0 && got != surface.String {
+			start, _ := k.Span()
+			c.add(problem.ParamType, start, fmt.Sprintf("%s: %s, but it holds %s", fn, redactWants, kindNames(got)), redactHint)
+		}
 	}
 }
 

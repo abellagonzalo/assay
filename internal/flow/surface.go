@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"go.starlark.net/starlark"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/redact"
 	"github.com/abellagonzalo/assay/surface"
 )
 
@@ -87,7 +89,8 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 
 	params := append(slices.Clone(p.Params),
 		surface.Param{Name: "check", Kind: surface.Bool},
-		surface.Param{Name: "timeout", Kind: surface.Duration})
+		surface.Param{Name: "timeout", Kind: surface.Duration},
+		surface.Param{Name: "redact", Kind: surface.Any})
 	goArgs, err := unpack(name, params, len(p.Params), args, kwargs)
 	if err != nil {
 		return nil, err
@@ -106,8 +109,14 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 		}
 		timeout = d
 	}
+	redactArg := goArgs["redact"]
+	keys, err := redactKeys(name, redactArg)
+	if err != nil {
+		return nil, err
+	}
 	delete(goArgs, "check")
 	delete(goArgs, "timeout")
+	delete(goArgs, "redact")
 	if p.Check != nil {
 		if err := p.Check(v.s.Config); err != nil {
 			return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindAuthor, msg: fmt.Sprintf("%s: %s cannot be used with this binding: %v", where, name, err)}
@@ -117,6 +126,9 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	st := stateOf(thread)
 	timeout, cappedBy := st.capTimeout(timeout)
 	recorded := map[string]any{"check": check, "timeout": timeout.String()}
+	if keys != nil {
+		recorded["redact"] = redactArg
+	}
 	for k, a := range goArgs {
 		recorded[k] = a
 	}
@@ -129,9 +141,11 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
 	defer cancel()
 	redactor := st.rec.Redactor
+	// The call's own redact= keys are sensitive in its evidence alone.
+	callRedactor := redactor.With(keys)
 	c := surface.NewCall(ctx, v.s.Instance, goArgs, surface.Redaction{
-		Register:  func(value string) { redactor.Add(v.s.Name+"."+p.Name, value) },
-		Sensitive: redactor.Sensitive,
+		Register:  func(value string) { redactor.Add(name, value) },
+		Sensitive: callRedactor.Sensitive,
 	})
 	result, err := p.Func(c)
 	var derived *Surface
@@ -176,7 +190,12 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	default:
 		finished.Error = err.Error()
 	}
-	st.rec.Finish(evidence.CallFinished, start, finished)
+	// A value under one of the call's keys is registered before its
+	// call_finished is written, so neither it nor later evidence holds it.
+	for _, value := range redact.Under(keys, finished) {
+		redactor.Add(name, value)
+	}
+	st.rec.FinishWith(callRedactor, evidence.CallFinished, start, finished)
 
 	switch {
 	case derived != nil:
@@ -189,6 +208,42 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, StopReason(st.ctx))}
 	}
 	return classifyCall(where, name, err, check)
+}
+
+// redactKeys gives the keys of a call's redact=, which must be a list of
+// strings, or nil when it was not given.
+func redactKeys(name string, arg any) ([]string, error) {
+	if arg == nil {
+		return nil, nil
+	}
+	bad := fmt.Errorf("%s: %s, got %s", name, redactWants, kindOf(arg))
+	list, ok := arg.([]any)
+	if !ok {
+		return nil, bad
+	}
+	keys := make([]string, 0, len(list))
+	for _, k := range list {
+		s, ok := k.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: %s, but it holds %s", name, redactWants, kindOf(k))
+		}
+		keys = append(keys, s)
+	}
+	return keys, nil
+}
+
+// kindOf names the kind of an argument's Go value, as flows know it.
+func kindOf(v any) string {
+	kinds := map[reflect.Type]surface.Kind{
+		reflect.TypeFor[string](): surface.String, reflect.TypeFor[int64](): surface.Int,
+		reflect.TypeFor[float64](): surface.Float, reflect.TypeFor[bool](): surface.Bool,
+		reflect.TypeFor[[]byte](): surface.Bytes, reflect.TypeFor[[]any](): surface.List,
+		reflect.TypeFor[map[string]any](): surface.Map, reflect.TypeFor[time.Duration](): surface.Duration,
+	}
+	if k, ok := kinds[reflect.TypeOf(v)]; ok {
+		return kindNames(k)
+	}
+	return fmt.Sprintf("%T", v)
 }
 
 // Backstop is the most a call's result may hold, summed over its text
