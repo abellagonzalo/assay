@@ -20,7 +20,7 @@ import (
 // Exit codes.
 const (
 	ExitOK        = 0  // every flow pass or skipped
-	ExitFail      = 1  // any flow fail; for check, any problem that blocks a run
+	ExitFail      = 1  // any flow fail; for check, any problem that blocks a run; for report, it could not render
 	ExitError     = 2  // any flow error
 	ExitPreflight = 3  // pre-flight failed: config, environment, flow or reachability problems
 	ExitAborted   = 4  // the run was cut short: --timeout, SIGINT or SIGTERM
@@ -43,6 +43,9 @@ commands:
                   defaults.environment) and record their evidence in
                   .assay/runs/<run_id>, or in --out, which must not exist or
                   be empty; --run-id replays an earlier run's identity
+  report [<run>]  re-render report.md from a run's evidence; <run> is a run
+                  id under .assay/runs/ or the path of a run directory
+                  (default: the newest run)
 
 selectors pick flows by id (checkout/pay), by path (.assay/flows/checkout/),
 or by glob over ids (checkout/*, **); none picks every flow. --tag, repeatable,
@@ -69,6 +72,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runCmd(args[1:], stdout, stderr)
 	case "check":
 		return checkCmd(args[1:], stdout, stderr)
+	case "report":
+		return reportCmd(args[1:], stdout, stderr)
 	case "-h", "-help", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return ExitOK
@@ -207,6 +212,61 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 		return ExitFail
 	}
 	return ExitOK
+}
+
+func reportCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("assay report", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "usage: assay report [<run>]\n")
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if fs.NArg() > 1 {
+		fs.Usage()
+		return ExitUsage
+	}
+	ref := fs.Arg(0)
+	dir, err := findRun(ref)
+	if err == nil {
+		err = assay.Render(dir, assay.FormatMarkdown)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		if errors.Is(err, assay.ErrUsage) {
+			return ExitUsage
+		}
+		return ExitFail
+	}
+	fmt.Fprintln(stdout, filepath.Join(dir, assay.ReportFile))
+	return ExitOK
+}
+
+// findRun gives the run directory ref names. The path of a run directory
+// needs no project around it, so that a copied run can be rendered
+// anywhere.
+func findRun(ref string) (string, error) {
+	if ref != "" {
+		if _, err := os.Stat(filepath.Join(ref, evidence.EventsFile)); err == nil {
+			return filepath.Abs(ref)
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	p, err := assay.Open(cwd)
+	if errors.Is(err, assay.ErrNoProject) && ref != "" {
+		return "", fmt.Errorf("%w %q: it is not a run directory, and %v", assay.ErrUnknownRun, ref, err)
+	}
+	if err != nil {
+		return "", err
+	}
+	return p.FindRun(ref)
 }
 
 // interruptible gives a context that the first SIGINT, or a SIGTERM,

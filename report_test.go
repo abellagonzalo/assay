@@ -1,0 +1,183 @@
+package assay_test
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/abellagonzalo/assay"
+	"github.com/abellagonzalo/assay/evidence"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden report.md files under testdata/report/")
+
+// copyDir copies the files of the run directory src into a new temporary
+// directory and returns it.
+func copyDir(t *testing.T, src string) string {
+	t.Helper()
+	dst := t.TempDir()
+	err := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, path)
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dst, rel), data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+// renderFixture renders the fixture run directory testdata/report/<name>
+// in a copy and gives the report it wrote.
+func renderFixture(t *testing.T, name string) string {
+	t.Helper()
+	dir := copyDir(t, filepath.Join("testdata", "report", name))
+	os.Remove(filepath.Join(dir, assay.ReportFile))
+	if err := assay.Render(dir, assay.FormatMarkdown); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, assay.ReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+func TestMarkdownReportMatchesItsGoldenFile(t *testing.T) {
+	for _, name := range []string{"completed", "preflight_failed"} {
+		t.Run(name, func(t *testing.T) {
+			got := renderFixture(t, name)
+			golden := filepath.Join("testdata", "report", name, "report.golden.md")
+			if *update {
+				if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(golden)
+			if err != nil {
+				t.Fatalf("%v (run the test with -update to write it)", err)
+			}
+			if got != string(want) {
+				t.Errorf("report differs from %s (run with -update and review the diff):\n%s", golden, got)
+			}
+		})
+	}
+}
+
+func TestReportPutsFindingsBeforeTheSummary(t *testing.T) {
+	got := renderFixture(t, "completed")
+	findings, summary := strings.Index(got, "## Findings"), strings.Index(got, "## Summary")
+	if findings < 0 || summary < 0 || findings > summary {
+		t.Fatalf("want ## Findings before ## Summary, got them at %d and %d:\n%s", findings, summary, got)
+	}
+	if !strings.Contains(got[findings:summary], "ord-20261204-164137-krfr-94468f-1") {
+		t.Errorf("findings section does not list the leftover:\n%s", got[findings:summary])
+	}
+}
+
+// TestEveryCallAndExpectationCarriesItsAnchor checks every call_started
+// and expect event of the fixture has an anchor and is cited.
+func TestEveryCallAndExpectationCarriesItsAnchor(t *testing.T) {
+	got := renderFixture(t, "completed")
+	run, err := evidence.ReadRun(filepath.Join("testdata", "report", "completed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range run.Events {
+		if e.Type != evidence.CallStarted && e.Type != evidence.Expect {
+			continue
+		}
+		n++
+		anchor := fmt.Sprintf(`<a id="e%d"></a>`, e.Seq)
+		if strings.Count(got, anchor) != 1 {
+			t.Errorf("%s e%d: want exactly one %s in the report", e.Type, e.Seq, anchor)
+		}
+		line := regexp.MustCompile(regexp.QuoteMeta(anchor) + `[^\n]*\be` + fmt.Sprint(e.Seq) + `\b`)
+		if !line.MatchString(got) {
+			t.Errorf("%s e%d: its line does not cite e%d", e.Type, e.Seq, e.Seq)
+		}
+	}
+	if n != 7 {
+		t.Fatalf("fixture has %d calls and expectations, want 7", n)
+	}
+}
+
+func TestPreflightFailureReportListsTheProblemsAndSkipsEveryFlow(t *testing.T) {
+	got := renderFixture(t, "preflight_failed")
+	for _, want := range []string{"no_environment", "missing_docstring", "short_secret", "x", "y/z", "preflight"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("report does not mention %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestEveryRunWritesAReportThatRerenderingReproduces(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"completed": {
+			"config.yaml": minimalConfig,
+			"flows/ok.star": `"""Passes."""
+
+def verify(ctx):
+    ctx.step("Sum")
+    expect(1 + 1, "sum").to_equal(2)
+`,
+			"flows/bad.star": `"""Fails."""
+
+def verify(ctx):
+    ctx.step("List")
+    expect(["a"], "list").to_contain("b")
+`,
+		},
+		"preflight failed": {
+			"config.yaml":      minimalConfig,
+			"flows/nodoc.star": "def verify(ctx):\n    pass\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := run(t, project(t, files))
+			path := filepath.Join(res.RunDir, assay.ReportFile)
+			first, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("the run wrote no report: %v", err)
+			}
+			if !strings.Contains(string(first), res.RunID) {
+				t.Errorf("report does not name run %s:\n%s", res.RunID, first)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := assay.Render(res.RunDir, assay.FormatMarkdown); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			again, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(again) != string(first) {
+				t.Errorf("re-rendered report differs:\n--- written by the run\n%s\n--- re-rendered\n%s", first, again)
+			}
+		})
+	}
+}
+
+func TestRenderRefusesAnUnknownFormat(t *testing.T) {
+	dir := copyDir(t, filepath.Join("testdata", "report", "completed"))
+	if err := assay.Render(dir, "html"); !errors.Is(err, assay.ErrUsage) {
+		t.Errorf("Render(html) = %v, want a usage error", err)
+	}
+}

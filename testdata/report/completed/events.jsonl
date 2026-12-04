@@ -1,0 +1,53 @@
+{"seq":1,"ts":"2026-12-04T16:41:37.378608Z","type":"run_started","schema":1,"engine_version":"v0.4.0","git":{"commit":"8489a7e2c1f0b9d3a4e5f60718293a4b5c6d7e8f","dirty":true},"run_id":"20261204-164137-krfr","env":"local","seed":"20261204-164137-krfr","args":["run"],"flows":["a/fail","a/pass","b/err","c/skip"],"config_files":[".assay/config.yaml"],"config":{"version":1},"surface_types":[{"name":"http","version":"0.1.0"},{"name":"sql","version":"0.1.0"},{"name":"terminal","version":"0.1.0"}],"sources":[{"file":".assay/flows/a/fail.star","sha256":"91e3170424dd290516fbaed2d4a168d0"}]}
+{"seq":2,"ts":"2026-12-04T16:41:37.378996Z","type":"flow_started","flow":"a/fail","description":"Fails.","seed":"c90d731b"}
+{"seq":3,"ts":"2026-12-04T16:41:37.379038Z","type":"phase_started","flow":"a/fail","phase":"verify"}
+{"seq":4,"ts":"2026-12-04T16:41:37.379062Z","type":"problem","flow":"a/fail","phase":"verify","code":"implicit_step","severity":"warning","file":".assay/flows/a/fail.star","line":7,"col":28,"message":"verify does work before its first ctx.step, so it is recorded in an untitled step","hint":"start verify with ctx.step(\"…\") to title its first step"}
+{"seq":5,"ts":"2026-12-04T16:41:37.37908Z","type":"step_started","flow":"a/fail","phase":"verify","implicit":true}
+{"seq":6,"ts":"2026-12-04T16:41:37.379086Z","type":"uid","flow":"a/fail","phase":"verify","uid":"ord-20261204-164137-krfr-94468f-1","prefix":"ord"}
+{"seq":7,"ts":"2026-12-04T16:41:37.379093Z","type":"defer_registered","flow":"a/fail","phase":"verify","name":"boom","args":["ord-20261204-164137-krfr-94468f-1"],"file":".assay/flows/a/fail.star","line":7,"col":14}
+{"seq":8,"ts":"2026-12-04T16:41:37.379104Z","type":"step_finished","flow":"a/fail","phase":"verify","duration_ms":0}
+{"seq":9,"ts":"2026-12-04T16:41:37.379108Z","type":"step_started","flow":"a/fail","phase":"verify","step":"Check"}
+{"seq":10,"ts":"2026-12-04T16:41:37.379125Z","type":"expect","flow":"a/fail","phase":"verify","step":"Check","label":"list","matcher":"to_contain","expected":"c","actual":["a","b"],"ok":false,"message":"$[?]: expected \"c\", got none of \"a\", \"b\""}
+{"seq":11,"ts":"2026-12-04T16:41:37.379141Z","type":"step_finished","flow":"a/fail","phase":"verify","step":"Check","duration_ms":0}
+{"seq":12,"ts":"2026-12-04T16:41:37.379144Z","type":"step_not_reached","flow":"a/fail","phase":"verify","step":"Later"}
+{"seq":13,"ts":"2026-12-04T16:41:37.379147Z","type":"phase_finished","flow":"a/fail","phase":"verify","duration_ms":0}
+{"seq":14,"ts":"2026-12-04T16:41:37.379167Z","type":"cleanup_finished","flow":"a/fail","duration_ms":0,"defer":7,"outcome":"cleanup_failed","error":".assay/flows/a/fail.star:4:9: fail: HTTP 500"}
+{"seq":15,"ts":"2026-12-04T16:41:37.379177Z","type":"finding","flow":"a/fail","message":"cleanup `boom(\"ord-20261204-164137-krfr-94468f-1\")` failed: .assay/flows/a/fail.star:4:9: fail: HTTP 500","defer":7,"cleanup":14,"outcome":"cleanup_failed","leftovers":["ord-20261204-164137-krfr-94468f-1"]}
+{"seq":16,"ts":"2026-12-04T16:41:37.37919Z","type":"flow_finished","flow":"a/fail","duration_ms":0,"verdict":"fail","reason":"expectation \"list\" failed: $[?]: expected \"c\", got none of \"a\", \"b\""}
+{"seq":17,"ts":"2026-12-04T16:41:37.385977Z","type":"flow_started","flow":"a/pass","description":"Passes.","seed":"59be189d"}
+{"seq":18,"ts":"2026-12-04T16:41:37.386002Z","type":"phase_started","flow":"a/pass","phase":"setup"}
+{"seq":19,"ts":"2026-12-04T16:41:37.386010Z","type":"uid","flow":"a/pass","phase":"setup","uid":"cust-20261204-164137-krfr-da8470-1","prefix":"cust"}
+{"seq":20,"ts":"2026-12-04T16:41:37.386017Z","type":"defer_registered","flow":"a/pass","phase":"setup","name":"ctx.log","args":["cust-20261204-164137-krfr-da8470-1"],"file":".assay/flows/a/pass.star","line":4,"col":14}
+{"seq":21,"ts":"2026-12-04T16:41:37.386041Z","type":"call_started","flow":"a/pass","phase":"setup","surface":"api","surface_type":"http","primitive":"post","args":{"check":true,"path":"/customers","json":{"id":"cust-20261204-164137-krfr-da8470-1"},"timeout":"30s"}}
+{"seq":22,"ts":"2026-12-04T16:41:37.38873Z","type":"call_finished","flow":"a/pass","phase":"setup","duration_ms":2,"call":21,"result":{"status":201,"headers":{"Content-Type":["application/json"]},"text":"{\"ok\":true}"},"detail":{"url":"https://api.local/customers","tls_insecure":true}}
+{"seq":23,"ts":"2026-12-04T16:41:37.388803Z","type":"phase_finished","flow":"a/pass","phase":"setup","duration_ms":2}
+{"seq":24,"ts":"2026-12-04T16:41:37.388808Z","type":"phase_started","flow":"a/pass","phase":"verify"}
+{"seq":25,"ts":"2026-12-04T16:41:37.388817Z","type":"step_started","flow":"a/pass","phase":"verify","step":"Echo"}
+{"seq":26,"ts":"2026-12-04T16:41:37.388828Z","type":"call_started","flow":"a/pass","phase":"verify","step":"Echo","surface":"shell","surface_type":"terminal","primitive":"run","args":{"check":true,"cmd":["echo","hello"],"timeout":"30s"}}
+{"seq":27,"ts":"2026-12-04T16:41:37.391201Z","type":"call_finished","flow":"a/pass","phase":"verify","step":"Echo","duration_ms":2,"call":26,"result":{"exit_code":0,"stderr":"","stdout":"hello\n"},"detail":{"argv":["echo","hello"]}}
+{"seq":28,"ts":"2026-12-04T16:41:37.39126Z","type":"expect","flow":"a/pass","phase":"verify","step":"Echo","label":"stdout","matcher":"to_contain","expected":"hello","actual":"hello\n","ok":true}
+{"seq":29,"ts":"2026-12-04T16:41:37.391277Z","type":"log","flow":"a/pass","phase":"verify","step":"Echo","message":"done","data":{"x":1}}
+{"seq":30,"ts":"2026-12-04T16:41:37.661786Z","type":"poll_started","flow":"a/pass","phase":"verify","step":"Echo","timeout":"30s","interval":"1ms","check":true}
+{"seq":31,"ts":"2026-12-04T16:41:37.661800Z","type":"call_started","flow":"a/pass","phase":"verify","step":"Echo","attempt":1,"surface":"api","surface_type":"http","primitive":"get","args":{"check":true,"path":"/health","timeout":"30s"}}
+{"seq":32,"ts":"2026-12-04T16:41:37.661850Z","type":"call_finished","flow":"a/pass","phase":"verify","step":"Echo","attempt":1,"duration_ms":0,"call":31,"result":{"status":503,"headers":{},"text":""},"detail":{"url":"https://api.local/health","tls_insecure":true}}
+{"seq":33,"ts":"2026-12-04T16:41:37.661865Z","type":"poll_attempt","flow":"a/pass","phase":"verify","step":"Echo","attempt":1,"poll":30,"elapsed_ms":0,"matched":false,"value":"Response(status = 503, text = \"\")","calls":[31]}
+{"seq":34,"ts":"2026-12-04T16:41:37.663000Z","type":"call_started","flow":"a/pass","phase":"verify","step":"Echo","attempt":2,"surface":"api","surface_type":"http","primitive":"get","args":{"check":true,"path":"/health","timeout":"30s"}}
+{"seq":35,"ts":"2026-12-04T16:41:37.663050Z","type":"call_finished","flow":"a/pass","phase":"verify","step":"Echo","attempt":2,"duration_ms":0,"call":34,"result":{"status":200,"headers":{},"text":"up"},"detail":{"url":"https://api.local/health","tls_insecure":true}}
+{"seq":36,"ts":"2026-12-04T16:41:37.66306Z","type":"poll_attempt","flow":"a/pass","phase":"verify","step":"Echo","attempt":2,"poll":30,"elapsed_ms":1,"matched":true,"value":"Response(status = 200, text = \"up\")","calls":[34]}
+{"seq":37,"ts":"2026-12-04T16:41:37.663097Z","type":"poll_finished","flow":"a/pass","phase":"verify","step":"Echo","duration_ms":1,"poll":30,"outcome":"matched","attempts":2,"value":"Response(status = 200, text = \"up\")"}
+{"seq":38,"ts":"2026-12-04T16:41:37.663295Z","type":"step_finished","flow":"a/pass","phase":"verify","step":"Echo","duration_ms":274}
+{"seq":39,"ts":"2026-12-04T16:41:37.663298Z","type":"phase_finished","flow":"a/pass","phase":"verify","duration_ms":274}
+{"seq":40,"ts":"2026-12-04T16:41:37.66332Z","type":"log","flow":"a/pass","message":"cust-20261204-164137-krfr-da8470-1"}
+{"seq":41,"ts":"2026-12-04T16:41:37.663325Z","type":"cleanup_finished","flow":"a/pass","duration_ms":0,"defer":20,"outcome":"ok"}
+{"seq":42,"ts":"2026-12-04T16:41:37.663334Z","type":"flow_finished","flow":"a/pass","duration_ms":1277,"verdict":"pass"}
+{"seq":43,"ts":"2026-12-04T16:41:37.694935Z","type":"flow_started","flow":"b/err","description":"Errors | with a pipe.","seed":"425d9bdc"}
+{"seq":44,"ts":"2026-12-04T16:41:37.694955Z","type":"phase_started","flow":"b/err","phase":"verify"}
+{"seq":45,"ts":"2026-12-04T16:41:37.694963Z","type":"step_started","flow":"b/err","phase":"verify","step":"Run"}
+{"seq":46,"ts":"2026-12-04T16:41:37.694971Z","type":"call_started","flow":"b/err","phase":"verify","step":"Run","surface":"shell","surface_type":"terminal","primitive":"run","args":{"check":true,"cmd":"echo '```' && false","timeout":"30s"}}
+{"seq":47,"ts":"2026-12-04T16:41:37.697429Z","type":"call_finished","flow":"b/err","phase":"verify","step":"Run","duration_ms":2,"call":46,"result":{"exit_code":1,"stderr":"","stdout":"```\n"},"detail":{"argv":["sh","-c","echo '```' && false"]},"error":"connection refused"}
+{"seq":48,"ts":"2026-12-04T16:41:37.697571Z","type":"step_finished","flow":"b/err","phase":"verify","step":"Run","duration_ms":2}
+{"seq":49,"ts":"2026-12-04T16:41:37.697584Z","type":"phase_finished","flow":"b/err","phase":"verify","duration_ms":2}
+{"seq":50,"ts":"2026-12-04T16:41:37.697663Z","type":"flow_finished","flow":"b/err","duration_ms":2,"verdict":"error","reason":".assay/flows/b/err.star:5:14: shell.run: connection refused\n  in verify","kind":"environment"}
+{"seq":51,"ts":"2026-12-04T16:41:37.698000Z","type":"flow_started","flow":"c/skip","description":"Needs the database.","seed":"aa11bb22"}
+{"seq":52,"ts":"2026-12-04T16:41:37.698100Z","type":"flow_finished","flow":"c/skip","duration_ms":0,"verdict":"skipped","reason":"surface \"db\" is not bound in environment \"local\""}
+{"seq":53,"ts":"2026-12-04T16:41:37.701051Z","type":"run_finished","duration_ms":1322,"outcome":"completed","redactions":{"api.with_headers":2}}

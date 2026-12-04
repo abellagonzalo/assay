@@ -1,0 +1,96 @@
+package assay
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/report"
+	"github.com/abellagonzalo/assay/surface"
+)
+
+// Format names a kind of report.
+type Format string
+
+// The report formats.
+const (
+	// FormatMarkdown is report.md: a header, the findings, a summary table
+	// and a section per flow, every item citing its e<seq> anchor.
+	FormatMarkdown Format = "markdown"
+)
+
+// ReportFile is the name of the Markdown report inside a run directory.
+const ReportFile = "report.md"
+
+// ErrUnknownFormat is returned by Render for a format it does not know.
+// It is a usage error.
+var ErrUnknownFormat = fmt.Errorf("%w: unknown report format", ErrUsage)
+
+// ErrUnknownRun is returned by Project.FindRun when no run matches. It is
+// a usage error.
+var ErrUnknownRun = fmt.Errorf("%w: no such run", ErrUsage)
+
+// Render renders the evidence in the run directory runDir as a report in
+// format, written into runDir, replacing any report there. A report shows
+// nothing the evidence does not hold, so rendering the same evidence, in
+// any directory, always gives the same file.
+func Render(runDir string, format Format) error {
+	if format != FormatMarkdown {
+		return fmt.Errorf("%w %q; formats are %s", ErrUnknownFormat, format, FormatMarkdown)
+	}
+	run, err := evidence.ReadRun(runDir)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(runDir, ReportFile), report.Markdown(run, summarize), 0o644)
+}
+
+// summarize gives a call's one-line form from its surface type's
+// Summary, for the surface types this binary registers.
+func summarize(typ, primitive string, args map[string]any, result any) string {
+	i := slices.IndexFunc(builtinTypes, func(t *surface.Type) bool { return t.Name == typ })
+	if i < 0 {
+		return ""
+	}
+	t := builtinTypes[i]
+	j := slices.IndexFunc(t.Primitives, func(p surface.Primitive) bool { return p.Name == primitive })
+	if j < 0 || t.Primitives[j].Summary == nil {
+		return ""
+	}
+	p := t.Primitives[j]
+	// A result object is recorded as its fields.
+	if fields, ok := result.(map[string]any); ok && p.Returns != nil {
+		result = p.Returns.New(fields)
+	}
+	return p.Summary(args, result)
+}
+
+// FindRun gives the run directory ref names: the path of a run
+// directory, a run id under .assay/runs/, or, when ref is empty, the
+// newest run there.
+func (p *Project) FindRun(ref string) (string, error) {
+	if ref == "" {
+		entries, err := os.ReadDir(filepath.Join(p.dir, "runs"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		// Run ids sort by their start time.
+		for i := len(entries) - 1; i >= 0; i-- {
+			if dir := p.runDir(entries[i].Name()); entries[i].IsDir() && exists(filepath.Join(dir, evidence.EventsFile)) {
+				return dir, nil
+			}
+		}
+		return "", fmt.Errorf("%w: %s holds no run yet", ErrUnknownRun, filepath.Join(p.dir, "runs"))
+	}
+	if exists(filepath.Join(ref, evidence.EventsFile)) {
+		return filepath.Abs(ref)
+	}
+	if runIDPattern.MatchString(ref) && exists(filepath.Join(p.runDir(ref), evidence.EventsFile)) {
+		return p.runDir(ref), nil
+	}
+	return "", fmt.Errorf("%w %q: give a run id under %s or the path of a run directory", ErrUnknownRun, ref, filepath.Join(p.dir, "runs"))
+}
