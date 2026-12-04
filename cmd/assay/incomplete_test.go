@@ -11,7 +11,7 @@ import (
 	"github.com/abellagonzalo/assay/evidence"
 )
 
-func TestAKilledRunLeavesEvidenceThatRendersAsIncomplete(t *testing.T) {
+func TestSigkillMidFlowLeavesEvidenceThatRendersAsIncomplete(t *testing.T) {
 	root := writeProject(t, map[string]string{
 		".assay/config.yaml": terminalConfig,
 		".assay/flows/a.star": `"""Creates a customer, then waits long enough to be killed."""
@@ -46,11 +46,11 @@ def verify(ctx, shell):
 		case *evidence.UIDData:
 			uid = d.UID
 		case *evidence.CleanupFinishedData, *evidence.RunFinishedData:
-			t.Fatalf("the killed run recorded %s", e.Type)
+			t.Fatalf("the incomplete run recorded %s", e.Type)
 		}
 	}
 	if registered == 0 || uid == "" {
-		t.Fatalf("the killed run recorded no defer_registered or uid")
+		t.Fatalf("the incomplete run recorded no defer_registered or uid")
 	}
 
 	dirs, _ := filepath.Glob(filepath.Join(root, ".assay", "runs", "*"))

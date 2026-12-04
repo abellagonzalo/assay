@@ -21,8 +21,8 @@ type Summarize func(surfaceType, primitive string, args map[string]any, result a
 // Markdown renders run as a Markdown report: a header, the findings, any
 // pre-flight problems, a summary table and a section per flow. Every item
 // carries the anchor of the event it renders, e<seq>. A run with no
-// run_finished renders as incomplete, and each cleanup with no recorded
-// outcome as an "outcome unknown" finding listing its leftovers.
+// run_finished renders as incomplete, and each of its cleanups with no
+// recorded outcome as an "outcome unknown" finding listing its leftovers.
 func Markdown(run *evidence.Run, summarize Summarize) []byte {
 	r := &markdown{run: run, summarize: summarize, events: map[int64]evidence.Event{}, minted: map[string][]string{}, cleaned: map[int64]bool{}}
 	r.index(run.Events)
@@ -193,13 +193,16 @@ func (r *markdown) insecure() {
 
 func (r *markdown) findings() {
 	r.p("## Findings\n\n")
-	var unknown []evidence.Event
+	// In an incomplete run, a cleanup with no recorded outcome is one the
+	// run never got to, or was running when its process died: what it
+	// was to undo may remain.
+	var unrecorded []evidence.Event
 	for _, e := range r.defers {
-		if !r.cleaned[e.Seq] {
-			unknown = append(unknown, e)
+		if r.finished == nil && !r.cleaned[e.Seq] {
+			unrecorded = append(unrecorded, e)
 		}
 	}
-	if len(r.findingEvents) == 0 && len(unknown) == 0 {
+	if len(r.findingEvents) == 0 && len(unrecorded) == 0 {
 		r.p("None.\n\n")
 		return
 	}
@@ -208,9 +211,7 @@ func (r *markdown) findings() {
 		r.p("- %s**e%d** %s: %s\n", anchor(e.Seq), e.Seq, flowLink(e.Flow), r.finding(fd))
 		r.leftovers(fd.Leftovers)
 	}
-	// A cleanup with no recorded outcome is one a killed run never got
-	// to, or was running when it died: what it was to undo may remain.
-	for _, e := range unknown {
+	for _, e := range unrecorded {
 		dr := e.Payload.(*evidence.DeferRegisteredData)
 		r.p("- %s: cleanup %s (registered %s) outcome unknown: %s\n", flowLink(e.Flow), r.cleanupCall(dr), cite(e.Seq), text("the evidence holds no cleanup_finished for it"))
 		r.leftovers(leftover.Find(r.minted[e.Flow], r.value(dr.Args), r.value(dr.Kwargs)))

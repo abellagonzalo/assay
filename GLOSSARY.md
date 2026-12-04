@@ -117,7 +117,7 @@ Something a run surfaces for a human to act on that is not a verdict, such as a 
 _Avoid_: Warning, issue, note
 
 **Leftover**:
-Data a flow created in an environment that a failed, unrun or interrupted cleanup may have left behind.
+Data a flow created in an environment that a failed, unrun or interrupted cleanup, or one whose outcome an incomplete run never recorded, may have left behind.
 _Avoid_: Orphan, residue, garbage
 
 **Evidence**:
@@ -147,3 +147,7 @@ _Avoid_: Deadline, time limit
 **Abort**:
 A run cut short by its run timeout or an interrupt: the running flow ends with `error`, its cleanups still run, and the flows after it are `skipped`.
 _Avoid_: Cancel, kill, crash
+
+**Incomplete run**:
+A run whose evidence ends without `run_finished` because its process died (e.g. on SIGKILL) before it could end the run; what was recorded is a valid prefix, and each cleanup with no recorded outcome is reported as "outcome unknown". Unlike an abort, nothing got to run its cleanups.
+_Avoid_: Crashed run, killed run, partial run

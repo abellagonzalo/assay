@@ -621,8 +621,8 @@ func ReadRun(dir string) (*Run, error) {
 
 // ReadEvents reads events in the events.jsonl format, one JSON object per
 // line. The engine ends every event with a newline, so a last line without
-// one that does not parse is an event a killed run was writing: it is
-// ignored, and the events before it are the run's valid prefix.
+// one that does not parse is the event an incomplete run was cut off
+// writing: it is ignored, and the events before it are a valid prefix.
 func ReadEvents(r io.Reader) ([]Event, error) {
 	var events []Event
 	br := bufio.NewReaderSize(r, 64*1024)
