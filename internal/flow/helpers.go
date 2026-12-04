@@ -36,6 +36,9 @@ type helper struct {
 	prog *starlark.Program
 	// exports are the names its top level defines.
 	exports map[string]bool
+	// tree is its syntax tree, which the schema check follows a flow's
+	// surfaces into.
+	tree *syntax.File
 }
 
 // helperSet is the helpers a flow loads, by module.
@@ -60,11 +63,7 @@ func HelperSources(root, path string) []evidence.Source {
 		if err != nil {
 			return
 		}
-		for _, stmt := range tree.Stmts {
-			ld, ok := stmt.(*syntax.LoadStmt)
-			if !ok {
-				continue
-			}
+		for _, ld := range loadStmts(tree) {
 			rel, why := resolveHelper(ld.ModuleName())
 			if why != "" || seen[rel] {
 				continue
@@ -125,11 +124,7 @@ func resolveHelper(module string) (file, why string) {
 // loading each helper they name, and reports a problem for every one that
 // cannot be loaded, to c.
 func (l *helperLoader) checkLoads(c *checker, tree *syntax.File) {
-	for _, stmt := range tree.Stmts {
-		ld, ok := stmt.(*syntax.LoadStmt)
-		if !ok {
-			continue
-		}
+	for _, ld := range loadStmts(tree) {
 		module := ld.ModuleName()
 		pos := ld.Module.TokenPos
 		file, why := resolveHelper(module)
@@ -202,9 +197,60 @@ func (l *helperLoader) get(c *checker, module, file string, pos syntax.Position)
 		return nil
 	}
 	sum := sha256.Sum256(src)
-	h := &helper{module: module, file: file, sha: hex.EncodeToString(sum[:]), prog: prog, exports: topLevelNames(tree)}
+	h := &helper{module: module, file: file, sha: hex.EncodeToString(sum[:]), prog: prog, exports: topLevelNames(tree), tree: tree}
 	l.set.byModule[module] = h
 	return h
+}
+
+// def gives the function the helper defines at top level by name, or nil.
+func (h *helper) def(name string) *syntax.DefStmt {
+	for _, stmt := range h.tree.Stmts {
+		if def, ok := stmt.(*syntax.DefStmt); ok && def.Name.Name == name {
+			return def
+		}
+	}
+	return nil
+}
+
+// mentions counts how often the helper's file names name, its def included.
+func (h *helper) mentions(name string) int {
+	n := 0
+	syntax.Walk(h.tree, func(node syntax.Node) bool {
+		if id, ok := node.(*syntax.Ident); ok && id.Name == name {
+			n++
+		}
+		return true
+	})
+	return n
+}
+
+// loadedByHelpers gives the functions of the set that one of its helpers
+// loads.
+func (s *helperSet) loadedByHelpers() map[*syntax.DefStmt]bool {
+	out := map[*syntax.DefStmt]bool{}
+	for _, h := range s.byModule {
+		for _, ld := range loadStmts(h.tree) {
+			if other := s.byModule[ld.ModuleName()]; other != nil {
+				for _, from := range ld.From {
+					if def := other.def(from.Name); def != nil {
+						out[def] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// loadStmts gives the load statements of f.
+func loadStmts(f *syntax.File) []*syntax.LoadStmt {
+	var out []*syntax.LoadStmt
+	for _, stmt := range f.Stmts {
+		if ld, ok := stmt.(*syntax.LoadStmt); ok {
+			out = append(out, ld)
+		}
+	}
+	return out
 }
 
 // topLevelNames are the names a file's top level defines.

@@ -65,6 +65,8 @@ func (t tracked) isSurface() bool { return t.typ != nil && t.prim == nil }
 
 // primitiveUse is a primitive referenced in a phase, called or not.
 type primitiveUse struct {
+	// file is the file it is referenced in, the flow's or a helper's.
+	file    string
 	surface string
 	prim    *surface.Primitive
 	pos     syntax.Position
@@ -74,40 +76,90 @@ type primitiveUse struct {
 // their surface types: the primitives called and their arguments, and the
 // attributes of the result objects they return. It follows a surface into
 // a local function when every call of it passes the same known surface or
-// object, ctx.defer(f, args…) counting as a call f(args…). It knows a name
-// only where a function binds it once, from its parameters or from an expression whose type it knows, so it never
-// reports a name the flow reuses for something else. It gives the
-// primitives referenced.
-func (c *checker) checkSchemas(f *syntax.File, types func(string) *surface.Type) []primitiveUse {
-	s := &schemaScopes{types: types, defs: map[string]*syntax.DefStmt{}, scopes: map[*syntax.DefStmt]map[string]tracked{}}
+// object, ctx.defer(f, args…) counting as a call f(args…). It follows one
+// into a function loaded from helpers the same way, when the helpers call
+// it nowhere, and reports what it finds there at the helper's lines. It
+// knows a name only where a function binds it once, from its parameters or
+// from an expression whose type it knows, so it never reports a name the
+// flow reuses for something else. It gives the primitives referenced.
+func (c *checker) checkSchemas(f *syntax.File, types func(string) *surface.Type, helpers *helperSet) []primitiveUse {
+	s := &schemaScopes{types: types, defs: map[string]*syntax.DefStmt{}, scopes: map[*syntax.DefStmt]map[string]tracked{},
+		helperOf: map[*syntax.DefStmt]*helper{}, opaque: map[*syntax.DefStmt]bool{}}
 	for _, stmt := range f.Stmts {
 		if def, ok := stmt.(*syntax.DefStmt); ok {
 			s.defs[def.Name.Name] = def
 			s.order = append(s.order, def)
 		}
 	}
+	s.loadHelpers(f, helpers)
 	s.findCalls(f)
 	var uses []primitiveUse
 	for _, def := range s.order {
 		uses = append(uses, c.walkSchema(def.Body, s.scope(def))...)
 	}
+	for _, def := range s.loaded {
+		scope := s.scope(def)
+		if len(scope) == 0 {
+			continue
+		}
+		hc := &checker{file: s.helperOf[def].file}
+		uses = append(uses, hc.walkSchema(def.Body, scope)...)
+		c.problems = append(c.problems, hc.problems...)
+	}
 	return uses
 }
 
+// loadHelpers binds the names f loads from helpers to the functions they
+// name. A function another helper loads, or whose own module names it
+// anywhere but in its def, is called where the check cannot see.
+func (s *schemaScopes) loadHelpers(f *syntax.File, helpers *helperSet) {
+	elsewhere := helpers.loadedByHelpers()
+	for _, ld := range loadStmts(f) {
+		h := helpers.byModule[ld.ModuleName()]
+		if h == nil {
+			continue
+		}
+		for i, from := range ld.From {
+			def := h.def(from.Name)
+			name := ld.To[i].Name
+			if def == nil || s.defs[name] != nil {
+				continue
+			}
+			s.defs[name] = def
+			if s.helperOf[def] == nil {
+				s.helperOf[def] = h
+				s.loaded = append(s.loaded, def)
+			}
+			if elsewhere[def] || h.mentions(def.Name.Name) > 1 {
+				s.opaque[def] = true
+			}
+		}
+	}
+}
+
 // schemaScopes works out what the check knows the names of each top-level
-// function hold.
+// function hold, the flow's and those it loads from helpers.
 type schemaScopes struct {
-	types  func(string) *surface.Type
+	types func(string) *surface.Type
+	// defs are the functions the flow's top level names: its own and
+	// those it loads, by the name it loads them as.
 	defs   map[string]*syntax.DefStmt
 	order  []*syntax.DefStmt
 	scopes map[*syntax.DefStmt]map[string]tracked
+	// helperOf gives the helper of each function the flow loads, and
+	// loaded lists those functions in load order.
+	helperOf map[*syntax.DefStmt]*helper
+	loaded   []*syntax.DefStmt
 	// calls are the calls of each local function made directly in a
 	// top-level function's body.
-	calls map[string][]localCall
+	calls map[*syntax.DefStmt][]localCall
+	// A local function here is any the flow's top level names other than
+	// a phase, its own or loaded from a helper.
+	//
 	// opaque are the local functions the check cannot see every call of:
-	// used as a value, called from a nested function or at top level, or
-	// named by a local of a caller.
-	opaque map[string]bool
+	// used as a value, called from a nested function, at top level or in
+	// a helper, or named by a local of a caller.
+	opaque map[*syntax.DefStmt]bool
 }
 
 // localCall is a call of a local function made in caller's body.
@@ -122,18 +174,22 @@ func isPhase(def *syntax.DefStmt) bool {
 }
 
 // isLocalFunc says whether name is a local function: a top-level function
-// of the flow other than a phase.
+// of the flow other than a phase, or one it loads.
 func (s *schemaScopes) isLocalFunc(name string) bool {
 	def, ok := s.defs[name]
-	return ok && !isPhase(def)
+	return ok && !s.isFlowPhase(def)
+}
+
+// isFlowPhase says whether def is the flow's setup or verify.
+func (s *schemaScopes) isFlowPhase(def *syntax.DefStmt) bool {
+	return s.helperOf[def] == nil && isPhase(def)
 }
 
 // findCalls finds every call of each local function, and those whose
 // calls it cannot all see. A phase's ctx.defer(f, args…) is a call of f
 // with args.
 func (s *schemaScopes) findCalls(f *syntax.File) {
-	s.calls = map[string][]localCall{}
-	s.opaque = map[string]bool{}
+	s.calls = map[*syntax.DefStmt][]localCall{}
 	// ctxName names the ctx of the phase being walked, or is empty when
 	// the walk is not in a phase or the phase rebinds its ctx.
 	var ctxName string
@@ -167,10 +223,11 @@ func (s *schemaScopes) findCalls(f *syntax.File) {
 				if !ok || !s.isLocalFunc(id.Name) {
 					return true
 				}
+				def := s.defs[id.Name]
 				if nested || caller == nil {
-					s.opaque[id.Name] = true
+					s.opaque[def] = true
 				} else {
-					s.calls[id.Name] = append(s.calls[id.Name], localCall{caller: caller, call: n})
+					s.calls[def] = append(s.calls[def], localCall{caller: caller, call: n})
 				}
 				for _, a := range n.Args {
 					walk(a, caller, nested)
@@ -178,13 +235,16 @@ func (s *schemaScopes) findCalls(f *syntax.File) {
 				return false
 			case *syntax.Ident:
 				if s.isLocalFunc(n.Name) {
-					s.opaque[n.Name] = true
+					s.opaque[s.defs[n.Name]] = true
 				}
 			}
 			return true
 		})
 	}
 	for _, stmt := range f.Stmts {
+		if _, ok := stmt.(*syntax.LoadStmt); ok {
+			continue
+		}
 		caller, ok := stmt.(*syntax.DefStmt)
 		if !ok {
 			walk(stmt, nil, true)
@@ -203,7 +263,7 @@ func (s *schemaScopes) findCalls(f *syntax.File) {
 		}
 		for name := range locals {
 			if s.isLocalFunc(name) {
-				s.opaque[name] = true
+				s.opaque[s.defs[name]] = true
 			}
 		}
 		for _, stmt := range caller.Body {
@@ -258,7 +318,7 @@ func (s *schemaScopes) scope(def *syntax.DefStmt) map[string]tracked {
 	// Until it is known, def's scope is empty, which ends recursion.
 	s.scopes[def] = map[string]tracked{}
 	params := map[string]tracked{}
-	if isPhase(def) {
+	if s.isFlowPhase(def) {
 		if id := phaseCtx(def); id != nil {
 			params[id.Name] = tracked{ctx: true}
 		}
@@ -284,8 +344,8 @@ func (s *schemaScopes) scope(def *syntax.DefStmt) map[string]tracked {
 // object.
 func (s *schemaScopes) localParams(def *syntax.DefStmt) map[string]tracked {
 	params := map[string]tracked{}
-	calls := s.calls[def.Name.Name]
-	if s.opaque[def.Name.Name] || len(calls) == 0 {
+	calls := s.calls[def]
+	if s.opaque[def] || len(calls) == 0 {
 		return params
 	}
 	for i, p := range def.Params {
@@ -470,7 +530,7 @@ func (c *checker) walkSchema(body []syntax.Stmt, scope map[string]tracked) []pri
 		}
 		params, positional, fn, ok = c.attribute(t, exprName(dot.X), dot)
 		if ok && t.isSurface() {
-			uses = append(uses, primitiveUse{surface: t.surface, prim: primitive(t.typ, dot.Name.Name), pos: dot.Name.NamePos})
+			uses = append(uses, primitiveUse{file: c.file, surface: t.surface, prim: primitive(t.typ, dot.Name.Name), pos: dot.Name.NamePos})
 		}
 		return params, positional, fn, ok
 	}
@@ -883,7 +943,7 @@ func (c *checker) checkEnv(env *Env, surfaces []param, uses []primitiveUse) {
 			continue
 		}
 		if err := u.prim.Check(cfg); err != nil {
-			c.add(problem.PrimitiveUnavailable, u.pos,
+			c.addIn(problem.PrimitiveUnavailable, u.file, u.pos,
 				fmt.Sprintf("%s.%s cannot be used in environment %s: %v", u.surface, u.prim.Name, env.Name, err),
 				fmt.Sprintf("change the binding of %s under environments.%s, or do not call %s there", u.surface, env.Name, u.prim.Name))
 		}

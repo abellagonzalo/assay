@@ -25,7 +25,12 @@ type checker struct {
 }
 
 func (c *checker) add(code problem.Code, pos syntax.Position, msg, hint string) {
-	c.problems = append(c.problems, problem.New(code, c.file, pos, msg, hint))
+	c.addIn(code, c.file, pos, msg, hint)
+}
+
+// addIn reports a problem in file, which may be a helper the flow loads.
+func (c *checker) addIn(code problem.Code, file string, pos syntax.Position, msg, hint string) {
+	c.problems = append(c.problems, problem.New(code, file, pos, msg, hint))
 }
 
 // blocking says whether any problem found keeps the flow from running.

@@ -306,3 +306,76 @@ def verify(ctx):
 		t.Fatalf("problems = %v, want helper_cycle", problems)
 	}
 }
+
+func TestASurfacePassedToAHelperIsChecked(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": shellConfig, "flows/f.star": `"""Uses a helper."""
+
+load("@helpers/h.star", "fetch", wiper = "wipe")
+
+def verify(ctx, api, db):
+    ctx.step("s")
+    fetch(api, "/")
+    fetch(client = api, path = "/x")
+    ctx.defer(wiper, db)
+`, "helpers/h.star": `"""Reaches surfaces."""
+
+def fetch(client, path):
+    """Fetches path."""
+    return client.gett(path)
+
+def wipe(d):
+    """Wipes the table."""
+    d.execute("DELETE FROM t")
+`})
+	wantProblem(t, check(t, root), "unknown_primitive", ".assay/helpers/h.star", 5, 19)
+	wantProblem(t, checkEnv(t, root, "local"), "primitive_unavailable", ".assay/helpers/h.star", 9, 7)
+}
+
+func TestHelpersWhoseCallsAreNotAllKnownAreNotChecked(t *testing.T) {
+	root := project(t, map[string]string{"config.yaml": shellConfig, "flows/f.star": `"""Uses helpers the check cannot follow."""
+
+load("@helpers/h.star", "mixed", "as_value", "called_inside", "loaded_elsewhere")
+load("@helpers/other.star", "other")
+
+FNS = [as_value]
+
+def verify(ctx, api, shell):
+    ctx.step("s")
+    mixed(api)
+    mixed(shell)
+    as_value(api)
+    called_inside(api)
+    loaded_elsewhere(api)
+`, "helpers/h.star": `"""Helpers called where the flow cannot see."""
+
+def mixed(x):
+    """Takes anything."""
+    return x.anything
+
+def as_value(x):
+    """Takes anything."""
+    return x.anything
+
+def called_inside(x):
+    """Takes anything."""
+    return x.anything
+
+def wrapper():
+    """Calls called_inside itself."""
+    return called_inside(struct(anything = 1))
+
+def loaded_elsewhere(x):
+    """Takes anything."""
+    return x.anything
+`, "helpers/other.star": `"""Loads a helper."""
+
+load("@helpers/h.star", "loaded_elsewhere")
+
+def other():
+    """Calls loaded_elsewhere."""
+    return loaded_elsewhere(struct(anything = 1))
+`})
+	if problems := check(t, root); len(problems) != 0 {
+		t.Fatalf("problems = %v, want none", problems)
+	}
+}

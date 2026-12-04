@@ -141,7 +141,7 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 		secretDeclared = func(string) bool { return false }
 	}
 	c.checkCtxLiterals(tree, secretDeclared)
-	prims := c.checkSchemas(tree, surfaces.Type)
+	prims := c.checkSchemas(tree, surfaces.Type, loader.set)
 	if surfaces.Env != nil {
 		c.checkEnv(surfaces.Env, declared, prims)
 	}
