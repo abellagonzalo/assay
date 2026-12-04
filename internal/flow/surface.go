@@ -212,7 +212,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	case stopped:
 		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, StopReason(st.ctx))}
 	}
-	return classifyCall(where, name, err, check)
+	return classifyCall(where, name, err, check, callRedactor)
 }
 
 // redactKeys gives the keys of a call's redact=, which must be a list of
@@ -288,22 +288,31 @@ func resultSize(v any) int {
 
 // classifyCall maps a failed call's error to what the flow sees: the result,
 // under check=False for a protocol error, or an error that ends the phase.
-func classifyCall(where, name string, err error, check bool) (starlark.Value, error) {
+func classifyCall(where, name string, err error, check bool, redactor *redact.Redactor) (starlark.Value, error) {
+	// The error can quote the call's result, and becomes evidence beyond
+	// its call_finished, such as a reason or a poll attempt's failure, which
+	// the run's redactor writes. So the value under one of the call's own
+	// redact= keys is masked here, as in its call_finished, also one too
+	// short to be a registered value.
+	failed := func(verdict evidence.Verdict, kind evidence.ErrorKind, cause any, surfaceFailed bool) error {
+		msg := redactor.Keys(fmt.Sprintf("%s: %s: %v", where, name, cause))
+		return &callError{verdict: verdict, kind: kind, msg: msg, surfaceFailed: surfaceFailed}
+	}
 	var serr *surface.Error
 	if !errors.As(err, &serr) {
 		// An unclassified error is treated as a transport failure.
-		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %v", where, name, err), surfaceFailed: true}
+		return nil, failed(evidence.VerdictError, evidence.KindEnvironment, err, true)
 	}
 	switch serr.Class {
 	case surface.ClassProtocol:
 		if !check {
 			return toStarlark(serr.Result), nil
 		}
-		return nil, &callError{verdict: evidence.VerdictFail, msg: fmt.Sprintf("%s: %s: %s", where, name, serr.Error()), surfaceFailed: true}
+		return nil, failed(evidence.VerdictFail, "", serr.Error(), true)
 	case surface.ClassAuthor:
-		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindAuthor, msg: fmt.Sprintf("%s: %s: %s", where, name, serr.Error())}
+		return nil, failed(evidence.VerdictError, evidence.KindAuthor, serr.Error(), false)
 	default:
-		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, serr.Error()), surfaceFailed: true}
+		return nil, failed(evidence.VerdictError, evidence.KindEnvironment, serr.Error(), true)
 	}
 }
 
@@ -353,7 +362,7 @@ func (o *objectValue) Attr(name string) (starlark.Value, error) {
 			}
 			res, err := m.Func(o.v, goArgs)
 			if err != nil {
-				return classifyCall(callerPos(thread).String(), full, err, true)
+				return classifyCall(callerPos(thread).String(), full, err, true, nil)
 			}
 			return toStarlark(res), nil
 		}), nil

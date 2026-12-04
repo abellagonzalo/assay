@@ -911,3 +911,44 @@ def verify(ctx, vault):
 		t.Errorf("redactions = %v, want some under vault.store", got)
 	}
 }
+
+func TestRedactKeysMaskAShortValueInTheReasonOfAFailedCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"pin": "x9z", "user": "visible-user"}`)
+	}))
+	t.Cleanup(srv.Close)
+	config := `version: 1
+defaults: { environment: local }
+surfaces:
+  api: { type: http }
+environments:
+  local:
+    api: { base_url: "` + srv.URL + `" }
+`
+	for name, call := range map[string]string{
+		"checked call": `api.get("/", redact = ["pin"])`,
+		"poll attempt": `poll(lambda: api.get("/", redact = ["pin"]), until = lambda r: True, timeout = "50ms", interval = "10ms")`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := project(t, map[string]string{
+				"config.yaml": config,
+				"flows/fail.star": `"""Fails a call whose result holds a short value under its redact keys."""
+
+def verify(ctx, api):
+    ctx.step("Call")
+    ` + call + `
+`,
+			})
+
+			res := runWith(t, root, assay.RunOptions{})
+
+			v := flowVerdict(t, res)
+			if v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, "visible-user") {
+				t.Fatalf("verdict = %q (%s), want a failure quoting the answer", v.Verdict, v.Reason)
+			}
+			noLeaks(t, res, "x9z")
+		})
+	}
+}

@@ -239,6 +239,20 @@ func (r *Redactor) String(s string) string {
 			r.counts[label] += n
 		}
 	}
+	s = r.Keys(s)
+	if strings.Contains(s, "@") {
+		s = userinfo.ReplaceAllString(s, "${1}"+Mask+"@")
+	}
+	return s
+}
+
+// Keys gives s with the value under every sensitive key masked, in JSON
+// and form text and in header lines, and nothing else redacted: no
+// registered value is replaced or counted.
+func (r *Redactor) Keys(s string) string {
+	if r == nil || s == "" {
+		return s
+	}
 	if strings.Contains(s, "\"") {
 		s = r.jsonKeys(s)
 	}
@@ -247,9 +261,6 @@ func (r *Redactor) String(s string) string {
 	}
 	if strings.Contains(s, "=") {
 		s = r.formText.ReplaceAllString(s, "${1}"+Mask)
-	}
-	if strings.Contains(s, "@") {
-		s = userinfo.ReplaceAllString(s, "${1}"+Mask+"@")
 	}
 	return s
 }
