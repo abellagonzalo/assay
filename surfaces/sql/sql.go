@@ -25,7 +25,7 @@ const RowCap = 10_000
 
 // Config is an SQL binding.
 type Config struct {
-	DSN      string `assay:"dsn,required" desc:"the Postgres connection string, e.g. postgres://user:pw@host:5432/db"`
+	DSN      string `assay:"dsn,required,endpoint" desc:"the Postgres connection string, e.g. postgres://user:pw@host:5432/db"`
 	ReadOnly bool   `assay:"read_only" default:"true" desc:"run every statement in a READ ONLY transaction, so the server rejects writes (default: true)"`
 }
 

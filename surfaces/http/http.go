@@ -42,7 +42,7 @@ const citeCap = 2000
 
 // Config is an HTTP binding.
 type Config struct {
-	BaseURL         string            `assay:"base_url,required" desc:"the URL every request path is relative to"`
+	BaseURL         string            `assay:"base_url,required,endpoint" desc:"the URL every request path is relative to"`
 	Headers         map[string]string `assay:"headers" desc:"headers sent with every request"`
 	FollowRedirects bool              `assay:"follow_redirects" default:"true" desc:"whether to follow up to 10 redirects to the same origin (scheme, host and port); a redirect to another origin is never followed (default: true)"`
 	TLS             TLS               `assay:"tls" desc:"how the server's certificate is verified"`

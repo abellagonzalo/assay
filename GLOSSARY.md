@@ -44,6 +44,10 @@ _Avoid_: Profile, stage, target
 How one environment reaches one surface: the concrete endpoint, credentials and connection settings behind a logical surface name.
 _Avoid_: Connection, target, endpoint config
 
+**Tunnel**:
+A Kubernetes port-forward the engine opens in pre-flight, when a binding sets `via`, so that the binding reaches an in-cluster service; its local address takes the place of `{endpoint}` in the binding's endpoint field, and it closes when the run ends.
+_Avoid_: Port-forward session, proxy
+
 **Secret**:
 A named sensitive value, such as a password or token, that the engine resolves at run time from outside the repo and keeps out of all evidence.
 _Avoid_: Credential, password, sensitive var

@@ -104,6 +104,10 @@ type Binding struct {
 	Config any
 	// Timeout is the binding's default call timeout, or 0 for the engine's.
 	Timeout time.Duration
+	// Via, if set, is the tunnel the binding reaches its endpoint through:
+	// its endpoint fields hold {endpoint}, which stands for the tunnel's
+	// local address.
+	Via *Via
 
 	// fields are the merged fields Config was decoded from, references
 	// and all.
@@ -122,9 +126,10 @@ func (b *Binding) Refs() bool {
 }
 
 // Resolve gives the binding's config with every string in its fields
-// interpolated by interp and decoded anew. It gives the first error
-// interp gives.
-func (b *Binding) Resolve(interp func(string) (string, error)) (any, error) {
+// interpolated by interp and, when endpoint is not empty, {endpoint} in
+// its endpoint fields replaced by endpoint, decoded anew. It gives the
+// first error interp gives.
+func (b *Binding) Resolve(interp func(string) (string, error), endpoint string) (any, error) {
 	var first error
 	fields, _ := walkStrings(b.fields, func(s string) string {
 		// Every reference is resolved, also after one fails, so that each
@@ -140,6 +145,13 @@ func (b *Binding) Resolve(interp func(string) (string, error)) (any, error) {
 	}).(map[string]any)
 	if first != nil {
 		return nil, first
+	}
+	if endpoint != "" {
+		for _, key := range EndpointKeys(b.Surface.Type) {
+			if v, ok := fields[key].(string); ok {
+				fields[key] = strings.ReplaceAll(v, Placeholder, endpoint)
+			}
+		}
 	}
 	return decode(b.Surface.Type.Config, fields, false)
 }
@@ -217,6 +229,7 @@ const (
 	keyType        = "type"
 	keyDescription = "description"
 	keyTimeout     = "timeout"
+	keyVia         = "via"
 )
 
 // Load reads and strictly validates the config file in assayDir, with the
@@ -379,8 +392,12 @@ func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemDa
 						rel = base.rel
 					}
 				}
-				l.add(rel, problem.BindingInvalid, 0, fmt.Sprintf("%s: %s", where, oneLine(err)),
-					fmt.Sprintf("fix the binding; a %s surface takes the keys its type declares", s.Type.Name))
+				code, hint := problem.BindingInvalid, fmt.Sprintf("fix the binding; a %s surface takes the keys its type declares", s.Type.Name)
+				var pe *placeholderError
+				if errors.As(err, &pe) {
+					code, hint = problem.EndpointPlaceholder, pe.hint
+				}
+				l.add(rel, code, 0, fmt.Sprintf("%s: %s", where, oneLine(err)), hint)
 				continue
 			}
 			if b.Timeout == 0 {
@@ -609,9 +626,25 @@ func bind(s *Surface, decl, binding map[string]any, partial bool) (*Binding, err
 		b.Timeout = d
 		delete(fields, keyTimeout)
 	}
+	if raw, ok := fields[keyVia]; ok {
+		if len(EndpointKeys(s.Type)) == 0 {
+			return nil, fmt.Errorf("via: a %s surface has no endpoint field, so it cannot be reached through a tunnel", s.Type.Name)
+		}
+		v, err := parseVia(raw)
+		if err != nil {
+			return nil, fmt.Errorf("via: %w", err)
+		}
+		b.Via = v
+		delete(fields, keyVia)
+	}
 	c, err := decode(s.Type.Config, fields, partial)
 	if err != nil {
 		return nil, err
+	}
+	if !partial {
+		if err := checkPlaceholder(s.Type, fields, b.Via != nil); err != nil {
+			return nil, err
+		}
 	}
 	b.Config = c
 	b.fields = fields

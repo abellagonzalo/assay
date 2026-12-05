@@ -24,6 +24,13 @@ type Type struct {
 	// float64, time.Duration, []string, map[string]string and nested structs
 	// tagged the same way, which config writes as a mapping. Keys the struct
 	// does not declare are config errors.
+	//
+	// A top-level string field tagged `assay:"<key>,endpoint"` (the options
+	// combine, e.g. "dsn,required,endpoint") is an endpoint field: a binding
+	// may then set via to reach the surface through a tunnel the engine
+	// opens, writing {endpoint} in that field. The engine merges, resolves
+	// ${…} and replaces {endpoint} before decoding, so Open sees only final
+	// values. A type without an endpoint field cannot take via.
 	Config any
 	// Open opens the surface for one run, for a binding whose config has been
 	// merged and decoded.

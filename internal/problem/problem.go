@@ -23,16 +23,17 @@ type Info struct {
 // The problem codes.
 const (
 	// The config file.
-	ConfigSyntax       Code = "config_syntax"
-	ConfigKey          Code = "config_key"
-	ConfigVersion      Code = "config_version"
-	SurfaceType        Code = "surface_type"
-	SurfaceInvalid     Code = "surface_invalid"
-	BindingInvalid     Code = "binding_invalid"
-	BindingUndeclared  Code = "binding_undeclared"
-	DefaultEnvironment Code = "default_environment"
-	SecretReference    Code = "secret_reference"
-	SecretUndeclared   Code = "secret_undeclared"
+	ConfigSyntax        Code = "config_syntax"
+	ConfigKey           Code = "config_key"
+	ConfigVersion       Code = "config_version"
+	SurfaceType         Code = "surface_type"
+	SurfaceInvalid      Code = "surface_invalid"
+	BindingInvalid      Code = "binding_invalid"
+	BindingUndeclared   Code = "binding_undeclared"
+	DefaultEnvironment  Code = "default_environment"
+	SecretReference     Code = "secret_reference"
+	SecretUndeclared    Code = "secret_undeclared"
+	EndpointPlaceholder Code = "endpoint_placeholder"
 
 	// Python constructs Starlark lacks.
 	PythonFString   Code = "python_fstring"
@@ -119,6 +120,13 @@ const (
 	SecretUnresolved Code = "secret_unresolved"
 	SecretTooShort   Code = "secret_too_short"
 
+	// Transports: tunnels, opened by pre-flight.
+	K8sConfig      Code = "k8s_config"
+	K8sCredentials Code = "k8s_credentials"
+	K8sForbidden   Code = "k8s_forbidden"
+	K8sTarget      Code = "k8s_target"
+	K8sTunnel      Code = "k8s_tunnel"
+
 	// Reachability, checked by pre-flight.
 	SurfaceUnreachable Code = "surface_unreachable"
 
@@ -153,6 +161,7 @@ var Registry = []Info{
 	{BindingUndeclared, e, "an environment binds a surface that is not declared under surfaces"},
 	{DefaultEnvironment, e, "defaults.environment names no environment"},
 	{SecretReference, e, "a config string holds a ${…} that does not close, names no source or an unknown one, or has no argument"},
+	{EndpointPlaceholder, e, "a binding sets via but no endpoint field holds {endpoint}, or holds {endpoint} without via"},
 	{SecretUndeclared, e, "an environment sets a secret that is not declared under secrets"},
 	{PythonFString, e, "an f-string, which Starlark lacks; format with % or .format()"},
 	{PythonWith, e, "a with statement, which Starlark lacks; register cleanup with ctx.defer"},
@@ -218,6 +227,11 @@ var Registry = []Info{
 	{EnvironmentNotChecked, h, "check ran without --env while ASSAY_ENV or defaults.environment names an environment, which it did not check"},
 	{SecretUnresolved, e, "a ${env:}, ${cmd:} or ${file:} reference the run needs did not resolve: the variable is unset or empty, the command failed, printed nothing or timed out, or the file is missing or empty"},
 	{SecretTooShort, w, "a secret or reference resolved to a value under 6 bytes, which redaction leaves in the evidence: so short a value would match ordinary text"},
+	{K8sConfig, e, "a port-forward's kubeconfig cannot be loaded, or lacks the context its via names"},
+	{K8sCredentials, e, "a port-forward's cluster credentials cannot be had, e.g. a credential plugin fails or needs a prompt without a TTY"},
+	{K8sForbidden, e, "the cluster user may not get services, list pods, or get and create pods/portforward in the via's namespace"},
+	{K8sTarget, e, "a via's target does not exist, has no Ready pod, or does not expose the port"},
+	{K8sTunnel, e, "the cluster cannot be reached, or a port-forward does not come up"},
 	{SurfaceUnreachable, e, "a surface the selected flows use could not be opened, or did not answer its reachability check"},
 	{CatalogStale, w, "the committed .assay/CATALOG.md differs from what assay catalog would write now, so it misleads authors about what the repo offers"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},

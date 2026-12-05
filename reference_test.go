@@ -261,3 +261,17 @@ func TestNoPlaceholderSurvivesInTheReference(t *testing.T) {
 		t.Errorf("the reference holds an unfilled placeholder near %q", got[strings.Index(got, "{{"):][:30])
 	}
 }
+
+func TestSurfaceTypesWithAnEndpointFieldDocumentViaAndTheTunnelEscapeHatch(t *testing.T) {
+	for _, section := range []string{"http", "sql"} {
+		got := reference(t, section)
+		for _, want := range []string{"k8s-port-forward", "{endpoint}", "kubectl port-forward"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the %s section does not mention %q", section, want)
+			}
+		}
+	}
+	if got := reference(t, "terminal"); strings.Contains(got, "k8s-port-forward") {
+		t.Errorf("the terminal section documents via, which a terminal binding cannot take")
+	}
+}

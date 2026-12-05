@@ -35,7 +35,7 @@ func (b *bus) lifecycle() string {
 }
 
 type busConfig struct {
-	Brokers string `assay:"brokers,required" desc:"broker address"`
+	Brokers string `assay:"brokers,required,endpoint" desc:"broker address"`
 	Topic   string `assay:"topic" default:"events"`
 }
 

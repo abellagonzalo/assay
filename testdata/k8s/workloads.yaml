@@ -1,0 +1,54 @@
+# Workloads the opt-in port-forward suite (go test -tags k8s) reaches
+# through tunnels: a web server and a Postgres, each behind a Service whose
+# port maps to a named container port.
+apiVersion: v1
+kind: Namespace
+metadata: { name: assay-test }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: assay-test }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.29-alpine
+          ports: [ { name: http, containerPort: 80 } ]
+          readinessProbe: { httpGet: { path: /, port: http }, periodSeconds: 1 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: assay-test }
+spec:
+  selector: { app: web }
+  ports: [ { port: 8080, targetPort: http } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: db, namespace: assay-test }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: db } }
+  template:
+    metadata: { labels: { app: db } }
+    spec:
+      containers:
+        - name: db
+          image: postgres:18-alpine
+          env:
+            - { name: POSTGRES_USER, value: qa }
+            - { name: POSTGRES_PASSWORD, value: qa-password }
+            - { name: POSTGRES_DB, value: shop }
+          ports: [ { name: pg, containerPort: 5432 } ]
+          readinessProbe: { exec: { command: [pg_isready, -U, qa, -d, shop] }, periodSeconds: 1 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: db, namespace: assay-test }
+spec:
+  selector: { app: db }
+  ports: [ { port: 5432, targetPort: pg } ]

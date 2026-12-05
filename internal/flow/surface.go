@@ -32,7 +32,15 @@ type Surface struct {
 	// Timeout is the binding's call timeout, or defaults.timeouts.call, or
 	// 0 for DefaultCallTimeout.
 	Timeout time.Duration
+	// Dropped, if set, says why the tunnel the surface goes through
+	// dropped, waiting up to its argument for it to, or nil while it is
+	// up. A transport failure of a call quotes it.
+	Dropped func(wait time.Duration) error
 }
+
+// droppedWait is how long a call's transport failure waits for the
+// surface's tunnel to say it dropped, which it may do just after.
+const droppedWait = time.Second
 
 // surfaceValue is a surface as flows see it: one attribute per primitive.
 type surfaceValue struct{ s *Surface }
@@ -185,6 +193,11 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) && !stopped
 	if timedOut && cappedBy != nil {
 		st.noteCutShort(cappedBy)
+	}
+	if serr := (*surface.Error)(nil); v.s.Dropped != nil && !timedOut && !stopped && errors.As(err, &serr) && serr.Class == surface.ClassTransport {
+		if why := v.s.Dropped(droppedWait); why != nil {
+			err = surface.Transport(fmt.Errorf("%v; %w", err, why))
+		}
 	}
 
 	finished := &evidence.CallFinishedData{Call: seq, Detail: c.Detail()}

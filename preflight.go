@@ -2,12 +2,15 @@ package assay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.starlark.net/syntax"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/config"
 	"github.com/abellagonzalo/assay/internal/flow"
+	"github.com/abellagonzalo/assay/internal/k8s"
 	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
 	"github.com/abellagonzalo/assay/internal/redact"
@@ -31,6 +34,10 @@ type preflightResult struct {
 	secrets map[string]string
 	// skips holds, for each flow bound to be skipped, why.
 	skips map[string]string
+	// tunnels are the tunnels check 6 opened, and interp interpolates
+	// with the run's resolved references.
+	tunnels map[string]*k8s.Tunnel
+	interp  func(string) (string, error)
 }
 
 // preflight makes the checks a run makes before any flow starts, in
@@ -49,7 +56,10 @@ type preflightResult struct {
 //     one bound to be skipped, which needs nothing;
 //  5. the flows pass the static check, against env's bindings and for
 //     flowcode collisions;
-//  6. transports come up, which is a no-op until there are transports;
+//  6. transports come up: a tunnel opens for each surface the selected
+//     flows use whose binding sets via, and its local address takes the
+//     place of {endpoint}. A surface whose tunnel does not open is not
+//     opened by check 7;
 //  7. every surface the selected flows use is opened and answers its
 //     Ping, including the surfaces of a flow the static check blocked, so
 //     their problems show in the same run, but not those of a flow bound
@@ -59,7 +69,7 @@ type preflightResult struct {
 // what preflight opened, whatever the problems. A flow file that cannot
 // be read is a problem that ends the checks.
 func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env string, envProblem *Problem, ids, all []string) *preflightResult {
-	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}, skips: map[string]string{}}
+	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}, skips: map[string]string{}, tunnels: map[string]*k8s.Tunnel{}}
 	pf.problems = append(pf.problems, p.configProblems()...)
 	if p.cfgBroken {
 		return pf
@@ -79,6 +89,7 @@ func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env strin
 	}
 	pf.problems = append(pf.problems, p.resolveRefs(ctx, rec, env, used, pf)...)
 	pf.problems = append(pf.problems, problems...)
+	pf.problems = append(pf.problems, p.transports(ctx, env, used.Surfaces, pf)...)
 	pf.problems = append(pf.problems, p.reach(ctx, env, used.Surfaces, pf)...)
 	pf.problems = append(pf.problems, p.catalogProblems()...)
 	return pf
@@ -93,13 +104,14 @@ func (p *Project) resolveRefs(ctx context.Context, rec *record.Recorder, env str
 		rec.Emit(evidence.SecretResolved, &evidence.SecretResolvedData{Source: ref.Source, Arg: ref.Arg, Resolved: err == nil})
 	}}
 	interp := func(s string) (string, error) { return r.Interpolate(ctx, s) }
+	pf.interp = interp
 	bindings := p.cfg.Environments[env]
 	for _, name := range used.Surfaces {
 		b := bindings[name]
 		if !b.Refs() {
 			continue
 		}
-		cfg, err := b.Resolve(interp)
+		cfg, err := b.Resolve(interp, "")
 		if err != nil {
 			pf.failed[name] = true
 			continue
@@ -155,6 +167,68 @@ func resolveHint(ref secret.Ref) string {
 	return "create the file, relative to the repo root, holding the value"
 }
 
+// transports opens a tunnel for each surface in used, whose references
+// resolved, that env binds through via, and gives the surface its config
+// with {endpoint} filled in. It gives a problem for each tunnel that does
+// not open, and leaves that surface out of reach. A run cut short
+// meanwhile gets no problems.
+func (p *Project) transports(ctx context.Context, env string, used []string, pf *preflightResult) Problems {
+	bindings := p.cfg.Environments[env]
+	var problems Problems
+	for _, name := range used {
+		b := bindings[name]
+		if b.Via == nil || pf.failed[name] {
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		kind, target, _ := config.SplitTarget(b.Via.Target)
+		to := k8s.Target{Context: b.Via.Context, Namespace: b.Via.Namespace, Kind: kind, Name: target, Port: b.Via.Port}
+		tunnel, err := k8s.Open(ctx, to)
+		if err != nil {
+			pf.failed[name] = true
+			if ctx.Err() != nil {
+				return nil
+			}
+			problems = append(problems, tunnelProblem(p.configFile(), env, name, to, err))
+			continue
+		}
+		pf.tunnels[name] = tunnel
+		cfg, err := b.Resolve(pf.interp, tunnel.Addr)
+		if err != nil {
+			// The references resolved in check 4; what fails now is
+			// the binding, which the address made invalid.
+			pf.failed[name] = true
+			problems = append(problems, unreachable(p.configFile(), env, name, b.Surface.Type, "could not be opened", err))
+			continue
+		}
+		pf.resolved[name] = cfg
+	}
+	return problems
+}
+
+// tunnelProblem gives the problem for surface name's tunnel to target,
+// bound in env in the config file, that did not open.
+func tunnelProblem(file, env, name string, target k8s.Target, err error) Problem {
+	code, hint := problem.K8sTunnel, "check that the cluster is reachable from here; if a port-forward from this program cannot work, open a tunnel yourself (kubectl port-forward) and bind the surface to its localhost address without via"
+	var ke *k8s.Error
+	if errors.As(err, &ke) {
+		switch ke.Kind {
+		case k8s.KindConfig:
+			code, hint = problem.K8sConfig, fmt.Sprintf("check the kubeconfig (KUBECONFIG, then ~/.kube/config) and the context environments.%s.%s.via names", env, name)
+		case k8s.KindCredentials:
+			code, hint = problem.K8sCredentials, "log in to the cluster first (e.g. run kubectl get pods in a terminal), so that the credential plugin needs no prompt; or open a tunnel yourself and bind the surface to its localhost address without via"
+		case k8s.KindForbidden:
+			code, hint = problem.K8sForbidden, "ask for get services, list pods, and get and create pods/portforward in the namespace, or use a context that has them"
+		case k8s.KindTarget:
+			code, hint = problem.K8sTarget, fmt.Sprintf("check the namespace, target and port of environments.%s.%s.via, and that the workload is up", env, name)
+		}
+	}
+	return problem.New(code, file, syntax.Position{},
+		fmt.Sprintf("surface %q: port-forward to %s: %v", name, target, err), hint)
+}
+
 // reach opens and pings, for the run, every surface in used whose
 // references resolved, adding each to pf.surfaces, and gives a problem
 // for each that cannot be opened or does not answer. used must name each
@@ -183,6 +257,9 @@ func (p *Project) reach(ctx context.Context, env string, used []string, pf *pref
 			continue
 		}
 		pf.surfaces[name] = &flow.Surface{Name: name, Type: t, Config: cfg, Instance: inst, Timeout: b.Timeout}
+		if tunnel, ok := pf.tunnels[name]; ok {
+			pf.surfaces[name].Dropped = tunnel.Dropped
+		}
 		if err := inst.Ping(ctx); err != nil {
 			problems = append(problems, unreachable(p.configFile(), env, name, t, "is not reachable", err))
 		}
@@ -249,10 +326,14 @@ func (pf *preflightResult) forFlow(f *flow.Flow) (map[string]*flow.Surface, map[
 	return out, secrets, nil
 }
 
-// close closes every surface pre-flight opened.
+// close closes every surface pre-flight opened, then the tunnels they
+// went through.
 func (pf *preflightResult) close() {
 	for _, s := range pf.surfaces {
 		_ = s.Instance.Close()
+	}
+	for _, t := range pf.tunnels {
+		_ = t.Close()
 	}
 }
 

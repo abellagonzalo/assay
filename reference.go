@@ -5,10 +5,12 @@ import (
 	"embed"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/abellagonzalo/assay/internal/config"
 	"github.com/abellagonzalo/assay/internal/flow"
 	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
@@ -169,6 +171,9 @@ func referenceSurfaceType(t *surface.Type) string {
 	b.WriteString("\n### Binding\n\nAn environment binds a surface of this type with these keys.\n\n")
 	b.WriteString("| Key | Kind | Required | Default | Meaning |\n| --- | --- | --- | --- | --- |\n")
 	writeBindingFields(&b, reflect.TypeOf(t.Config), "")
+	if keys := config.EndpointKeys(t); len(keys) > 0 {
+		b.WriteString("\n" + referenceVia(t.Name, keys))
+	}
 
 	b.WriteString("\n### Primitives\n")
 	for _, p := range t.Primitives {
@@ -176,6 +181,27 @@ func referenceSurfaceType(t *surface.Type) string {
 		writePrimitive(&b, p)
 	}
 	return b.String()
+}
+
+// referenceVia documents via for a surface type whose endpoint fields
+// are keys, with an example in its terms.
+func referenceVia(typeName string, keys []string) string {
+	example, port := fmt.Sprintf("%s:\n      %s: \"{endpoint}\"", typeName, keys[0]), "8080"
+	switch typeName {
+	case "http":
+		example = "api:\n      base_url: \"http://{endpoint}\""
+	case "sql":
+		example, port = "db:\n      dsn: \"postgres://qa:${env:DB_PW}@{endpoint}/orders\"", "5432"
+	}
+	var quoted []string
+	for _, k := range keys {
+		quoted = append(quoted, "`"+k+"`")
+	}
+	return strings.NewReplacer(
+		"{{ENDPOINT_KEYS}}", strings.Join(quoted, " or ")+" binding field",
+		"{{EXAMPLE}}", example,
+		"{{EXAMPLE_PORT}}", port,
+	).Replace(referenceProse("via"))
 }
 
 // writeBindingFields lists the fields of a binding struct, nested ones
@@ -193,7 +219,7 @@ func writeBindingFields(b *strings.Builder, t reflect.Type, prefix string) {
 			continue
 		}
 		required := "no"
-		if opts == "required" {
+		if slices.Contains(strings.Split(opts, ","), "required") {
 			required = "yes"
 		}
 		def := "–"
