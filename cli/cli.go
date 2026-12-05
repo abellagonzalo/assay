@@ -28,9 +28,16 @@ const (
 	ExitUsage     = 64 // bad verb, flag or selection
 )
 
-const usage = `usage: assay <command> [arguments]
+const usage = `usage: assay [-C <dir>] <command> [arguments]
+
+-C <dir> runs the command as if assay were started in <dir>; it works with
+every command, before or after the command's name.
 
 commands:
+  init            scaffold .assay/ in the current directory: a commented
+                  config, .gitignore, helpers/, resources/, a starter flow and
+                  the Catalog. Refuses when .assay/ already exists
+  version         print the engine version
   check [--env <env>] [--json] [selector...]
                   check flows statically, touching no environment; exits 1 if
                   any problem blocks a run. --env also checks the flows
@@ -100,7 +107,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return ExitUsage
 	}
+	args, err := applyDashC(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitUsage
+	}
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return ExitUsage
+	}
 	switch args[0] {
+	case "init":
+		return initCmd(args[1:], stdout, stderr)
+	case "version":
+		return versionCmd(args[1:], stdout, stderr)
 	case "run":
 		return runCmd(args[1:], stdout, stderr)
 	case "check":
@@ -551,5 +571,67 @@ func referenceCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitFail
 	}
+	return ExitOK
+}
+
+// applyDashC removes the global -C <dir> (or -C=<dir>) from args, wherever it
+// stands, and changes into the directory, so that every verb works there.
+// With several, the last wins.
+func applyDashC(args []string) ([]string, error) {
+	var rest []string
+	dir, set := "", false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			rest = append(rest, args[i:]...)
+			i = len(args)
+		case a == "-C":
+			if i+1 >= len(args) {
+				return nil, errors.New("-C needs a directory")
+			}
+			dir, set = args[i+1], true
+			i++
+		case strings.HasPrefix(a, "-C="):
+			dir, set = strings.TrimPrefix(a, "-C="), true
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if set {
+		if err := os.Chdir(dir); err != nil {
+			return nil, fmt.Errorf("-C: %w", err)
+		}
+	}
+	return rest, nil
+}
+
+func initCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("assay init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, "usage: assay [-C <dir>] init\n") }
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "assay init: takes no arguments")
+		return ExitUsage
+	}
+	if err := assay.Init("."); err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
+	fmt.Fprintf(stdout, "wrote %s; try assay check, then assay run\n", assay.DirName)
+	return ExitOK
+}
+
+func versionCmd(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprintln(stderr, "assay version: takes no arguments")
+		return ExitUsage
+	}
+	fmt.Fprintf(stdout, "assay %s\n", assay.Version())
 	return ExitOK
 }
