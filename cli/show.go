@@ -87,18 +87,18 @@ func showCmd(args []string, stdout, stderr io.Writer) int {
 
 func showFail(stderr io.Writer, err error) int {
 	fmt.Fprintf(stderr, "assay: %v\n", err)
-	if errors.Is(err, errUnknownEvent) || errors.Is(err, assay.ErrUsage) {
+	if errors.Is(err, assay.ErrUsage) {
 		return ExitUsage
 	}
 	return ExitFail
 }
 
-var errUnknownEvent = errors.New("no such event")
+var errUnknownEvent = fmt.Errorf("%w: no such event", assay.ErrUsage)
 
 func parseSeq(s string) (int64, error) {
 	n, err := strconv.ParseInt(strings.TrimPrefix(s, "e"), 10, 64)
 	if err != nil || n < 1 {
-		return 0, fmt.Errorf("%w %q: give an event as e<seq>, such as e42", errUnknownEvent, s)
+		return 0, fmt.Errorf("%w: give an event as e<seq>, such as e42, not %q", assay.ErrUsage, s)
 	}
 	return n, nil
 }
