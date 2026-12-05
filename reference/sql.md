@@ -1,0 +1,5 @@
+- Statements are Postgres-native, with `$1`, `$2`, … placeholders and the values in `params=`.
+- Each call is a transaction of its own. On a `read_only` binding (the default) it is a READ ONLY transaction, so the server rejects writes; `execute` is then unavailable (`primitive_unavailable`). Writes need a deliberate `read_only: false`.
+- `execute` with `expect_rows=` rolls back and fails when the affected row count differs, so a guarded write cannot silently change the wrong rows.
+- Under `check=False`, a server error is returned as `result.error`, `{code, message}`, with the SQLSTATE as the code.
+- Types: `numeric` and `uuid` are strings, `json` and `jsonb` are parsed, timestamps are `time.Time`, `bytea` is bytes, integers are ints, floats are floats and arrays are lists.

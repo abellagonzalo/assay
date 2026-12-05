@@ -223,3 +223,10 @@ func (p *poll) result(a attempt, attempts int) starlark.Value {
 		"attempts": starlark.MakeInt(attempts),
 	})
 }
+
+// DefaultPollTimeout and DefaultPollInterval are poll's defaults, for the
+// engine reference.
+const (
+	DefaultPollTimeout  = defaultPollTimeout
+	DefaultPollInterval = defaultPollInterval
+)

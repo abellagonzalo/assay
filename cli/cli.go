@@ -57,6 +57,12 @@ commands:
                   final result is on stdout, as text or, with --json, as a
                   summary with each fail's expectation, location, stack and
                   producing call. Colour only on a terminal, never with NO_COLOR
+  reference [<section>]
+                  print the engine reference, generated from this binary: the
+                  author contract, the DSL, each surface type, the problem
+                  codes and canonical examples. A section (contract, dsl, a
+                  surface type's name, problems, examples) prints only itself.
+                  Needs no project
   report [--format markdown|junit] [<run>]
                   re-render report.md (or, with --format junit, junit.xml)
                   from a run's evidence; <run> is a run id under
@@ -101,6 +107,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return checkCmd(args[1:], stdout, stderr)
 	case "catalog":
 		return catalogCmd(args[1:], stdout, stderr)
+	case "reference":
+		return referenceCmd(args[1:], stdout, stderr)
 	case "report":
 		return reportCmd(args[1:], stdout, stderr)
 	case "show":
@@ -515,5 +523,33 @@ func catalogCmd(args []string, stdout, stderr io.Writer) int {
 		return ExitFail
 	}
 	fmt.Fprintf(stdout, "wrote %s\n", file)
+	return ExitOK
+}
+
+func referenceCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("assay reference", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "usage: assay reference [<section>]\n\nsections: %s\n", strings.Join(assay.ReferenceSections(), ", "))
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if fs.NArg() > 1 {
+		fs.Usage()
+		return ExitUsage
+	}
+	out, err := assay.Reference(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitUsage
+	}
+	if _, err := stdout.Write(out); err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
 	return ExitOK
 }

@@ -1,0 +1,3 @@
+- An argv list is run directly; a string runs through `sh -c`. There is no TTY, and stdin is empty unless `stdin=` is given, so a command that prompts fails instead of hanging.
+- A process inherits only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `KUBECONFIG` from assay's environment, plus the binding's `inherit_env`, `env` and the call's `env`.
+- A non-zero exit is a protocol failure: under `check=True` it ends the phase with the exit code and the stderr cited.

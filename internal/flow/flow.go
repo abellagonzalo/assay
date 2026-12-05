@@ -24,6 +24,9 @@ import (
 // runaway computation, not a timeout.
 const maxExecutionSteps = 50_000_000
 
+// MaxExecutionSteps is maxExecutionSteps, for the engine reference.
+const MaxExecutionSteps = maxExecutionSteps
+
 // fileOptions is the Starlark dialect flows are written in: `set` is on;
 // `while`, top-level control flow, global reassignment and recursion are off.
 var fileOptions = &syntax.FileOptions{Set: true}
