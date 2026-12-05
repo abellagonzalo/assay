@@ -742,6 +742,10 @@ func (c *checker) checkArgs(fn string, params []surface.Param, maxPositional int
 	if spread {
 		return
 	}
+	if strings.HasSuffix(fn, ".execute") && !given["expect_rows"] && slices.ContainsFunc(params, func(p surface.Param) bool { return p.Name == "expect_rows" }) {
+		c.add(problem.ExecuteWithoutExpectRows, pos, fn+" is called without expect_rows",
+			"pass expect_rows = n: a statement that touches any other number of rows is rolled back and fails, instead of silently changing the wrong rows")
+	}
 	for _, p := range params {
 		if p.Required && !given[p.Name] {
 			c.add(problem.MissingParam, pos, fmt.Sprintf("%s needs %s", fn, p.Name),

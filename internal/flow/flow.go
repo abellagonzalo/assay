@@ -152,6 +152,7 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 		c.checkEnv(surfaces.Env, declared, prims)
 	}
 	c.checkRecursion(tree)
+	c.lint(tree)
 	prog, err := starlark.FileProgram(tree, predeclared.Has)
 	if err != nil {
 		c.resolveProblems(err)

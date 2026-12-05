@@ -168,7 +168,7 @@ func TestUnboundSurfaceIsAWarningUnderEnvOnly(t *testing.T) {
 
 func TestPrimitiveConfigCheckRunsUnderEnvOnly(t *testing.T) {
 	root := project(t, map[string]string{"config.yaml": shellConfig,
-		"flows/f.star": "\"\"\"Writes.\"\"\"\n\ndef verify(ctx, db):\n    ctx.step(\"s\")\n    db.execute(\"DELETE FROM t\")\n"})
+		"flows/f.star": "\"\"\"Writes.\"\"\"\n\ndef verify(ctx, db):\n    ctx.step(\"s\")\n    db.execute(\"DELETE FROM t\", expect_rows = 1)\n"})
 	if problems := checkEnv(t, root, ""); len(problems) != 0 {
 		t.Fatalf("without env: problems = %v, want none", problems)
 	}
@@ -180,7 +180,7 @@ func TestPrimitiveConfigCheckRunsUnderEnvOnly(t *testing.T) {
 
 func TestAliasedPrimitiveIsCheckedUnderEnv(t *testing.T) {
 	root := project(t, map[string]string{"config.yaml": shellConfig,
-		"flows/f.star": "\"\"\"Writes.\"\"\"\n\ndef verify(ctx, db):\n    ctx.step(\"s\")\n    f = db.execute\n    f(\"DELETE FROM t\")\n"})
+		"flows/f.star": "\"\"\"Writes.\"\"\"\n\ndef verify(ctx, db):\n    ctx.step(\"s\")\n    f = db.execute\n    f(\"DELETE FROM t\", expect_rows = 1)\n"})
 	if problems := checkEnv(t, root, ""); len(problems) != 0 {
 		t.Fatalf("without env: problems = %v, want none", problems)
 	}

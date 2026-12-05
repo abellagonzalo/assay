@@ -188,6 +188,7 @@ func (l *helperLoader) get(c *checker, module, file string, pos syntax.Position)
 	hc.checkRecursion(tree)
 	hc.checkHelperDocstrings(tree)
 	hc.checkResources(l.root, tree)
+	hc.lint(tree)
 	prog, err := starlark.FileProgram(tree, predeclared.Has)
 	if err != nil {
 		hc.resolveProblems(err)

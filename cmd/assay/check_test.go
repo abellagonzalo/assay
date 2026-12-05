@@ -143,3 +143,14 @@ func TestCheckHintsOnlyWhenARunWouldPickAnEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckExitsZeroWhenLintsAreTheOnlyProblems(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":     "version: 1\n",
+		".assay/flows/lint.star": "\"\"\"Names a host.\"\"\"\n\ndef verify(ctx):\n    ctx.step(\"s\")\n    x = \"https://example.com\"\n",
+	})
+	r := assay(t, root, "check")
+	if r.code != 0 || !strings.Contains(r.stdout, "url_literal") {
+		t.Fatalf("exit = %d, want 0 with a url_literal warning\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+}

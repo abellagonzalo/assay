@@ -127,6 +127,12 @@ const (
 
 	// Found while a flow runs.
 	ImplicitStep Code = "implicit_step"
+
+	// Lints: common guardrail breaches, flagged without blocking.
+	URLLiteral               Code = "url_literal"
+	ExecuteWithoutExpectRows Code = "execute_without_expect_rows"
+	SecretLiteral            Code = "secret_literal"
+	FailAsExpectation        Code = "fail_as_expectation"
 )
 
 // Short names for the severities, to keep the registry readable.
@@ -215,6 +221,10 @@ var Registry = []Info{
 	{SurfaceUnreachable, e, "a surface the selected flows use could not be opened, or did not answer its reachability check"},
 	{CatalogStale, w, "the committed .assay/CATALOG.md differs from what assay catalog would write now, so it misleads authors about what the repo offers"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},
+	{URLLiteral, w, "a string literal in a flow or helper holds a URL or a hostname, which belongs in an environment's binding"},
+	{ExecuteWithoutExpectRows, w, "a SQL execute call without expect_rows=, so a write that touches the wrong number of rows is not rolled back"},
+	{SecretLiteral, w, "a string literal looks like a secret (a token, a Bearer header or a high-entropy string): declare it under secrets and read it with ctx.secret"},
+	{FailAsExpectation, w, "fail(msg) inside an if that compares values, which is an expectation: fail ends the flow with error, where a failed expect gives fail"},
 }
 
 var severities = func() map[Code]evidence.Severity {
