@@ -80,6 +80,7 @@ func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env strin
 	pf.problems = append(pf.problems, p.resolveRefs(ctx, rec, env, used, pf)...)
 	pf.problems = append(pf.problems, problems...)
 	pf.problems = append(pf.problems, p.reach(ctx, env, used.Surfaces, pf)...)
+	pf.problems = append(pf.problems, p.catalogProblems()...)
 	return pf
 }
 
@@ -253,4 +254,16 @@ func (pf *preflightResult) close() {
 	for _, s := range pf.surfaces {
 		_ = s.Instance.Close()
 	}
+}
+
+// catalogProblems gives a warning when a committed Catalog is stale. A
+// repo without a Catalog gets none: it has not adopted one.
+func (p *Project) catalogProblems() Problems {
+	if state, err := p.CatalogState(); err != nil || state != CatalogStale {
+		return nil
+	}
+	file := CatalogRelPath
+	return Problems{problem.New(problem.CatalogStale, file, syntax.Position{},
+		file+" is out of date: it differs from what the config, helpers and resources now offer",
+		"run assay catalog and commit the result")}
 }

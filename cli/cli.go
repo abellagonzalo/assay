@@ -39,6 +39,12 @@ commands:
                   Unlike run, check never falls back to $ASSAY_ENV or
                   defaults.environment; it hints at the one it did not check.
                   --json prints the problems as JSON
+  catalog [--check]
+                  write .assay/CATALOG.md: the surfaces, environments, secret
+                  names, helpers and resources this repo offers an author,
+                  without any URL, DSN or secret value. Commit it. --check
+                  writes nothing and exits 1 when the file is missing or
+                  stale. A run warns when a committed Catalog is stale
   run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
       [--flow-timeout <d>] [--out <dir>] [--json] [-v] [--debug] [selector...]
   run [--env <env>] --rerun-failed [<run>]
@@ -93,6 +99,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runCmd(args[1:], stdout, stderr)
 	case "check":
 		return checkCmd(args[1:], stdout, stderr)
+	case "catalog":
+		return catalogCmd(args[1:], stdout, stderr)
 	case "report":
 		return reportCmd(args[1:], stdout, stderr)
 	case "show":
@@ -458,4 +466,54 @@ func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func catalogCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("assay catalog", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	check := fs.Bool("check", false, "write nothing; exit 1 if .assay/CATALOG.md is missing or stale")
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "usage: assay catalog [--check]\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "assay catalog: takes no arguments")
+		return ExitUsage
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
+	p, err := assay.Open(cwd)
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
+	file := assay.CatalogRelPath
+	if *check {
+		state, err := p.CatalogState()
+		if err != nil {
+			fmt.Fprintf(stderr, "assay: %v\n", err)
+			return ExitFail
+		}
+		if state != assay.CatalogFresh {
+			fmt.Fprintf(stderr, "assay: %s is %s: run assay catalog and commit the result\n", file, state)
+			return ExitFail
+		}
+		fmt.Fprintf(stdout, "%s is fresh\n", file)
+		return ExitOK
+	}
+	if err := p.WriteCatalog(); err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
+	fmt.Fprintf(stdout, "wrote %s\n", file)
+	return ExitOK
 }
