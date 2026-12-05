@@ -172,8 +172,8 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	if *asJSON {
 		if err := printJSON(stdout, res, stderr); err != nil {
-			fmt.Fprintf(stderr, "assay: %v\n", err)
-			return ExitPreflight
+			// The run's verdicts still decide the exit code.
+			fmt.Fprintf(stderr, "assay: summarizing the run: %v\n", err)
 		}
 	} else {
 		summarize(stdout, p.Root(), res)
