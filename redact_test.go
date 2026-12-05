@@ -685,28 +685,29 @@ a=b&sid=form-' 'sid-2&c=kept-2
 	}
 }
 
-func TestRedactKeysApplyOnlyToTheCallTheyAreGivenTo(t *testing.T) {
+func TestRedactKeysApplyFromTheirCallToTheEndOfItsFlow(t *testing.T) {
 	root := project(t, map[string]string{
 		"config.yaml": secretShellConfig("unused"),
-		"flows/scope.star": `"""Gives a key to one call only."""
+		"flows/scope.star": `"""Gives a key to one call, between two others."""
 
 def verify(ctx, shell):
+    ctx.step("Before")
+    shell.run("printf '{\"session\": \"before-%s\"}' one")
     ctx.step("Obtain")
-    shell.run("printf '{\"session\": \"scoped-%s\"}' one", redact = ["session"])
-    ctx.step("Other")
-    shell.run("printf '{\"session\": \"other-%s\"}' two")
-    ctx.log("logged", {"session": "logged-" + "three"})
+    shell.run("printf '{\"session\": \"sc%s\"}' 2", redact = ["session"])
+    ctx.step("After")
+    shell.run("printf '{\"session\": \"af%s\"}' 3")
+    ctx.log("logged", {"session": "lg" + "4"})
 `,
 	})
 
 	res := runWith(t, root, assay.RunOptions{})
 
 	passes(t, res)
-	noLeaks(t, res, "scoped-one")
-	for _, s := range []string{"other-two", "logged-three"} {
-		if found := leaks(t, res.RunDir, s); len(found) == 0 {
-			t.Errorf("%s was redacted, but its key was given to another call only", s)
-		}
+	// Too short to register, so only masking by key keeps them out.
+	noLeaks(t, res, "sc2", "af3", "lg4")
+	if found := leaks(t, res.RunDir, "before-one"); len(found) == 0 {
+		t.Error("before-one was redacted, but its call came before the key was given")
 	}
 }
 
@@ -951,4 +952,118 @@ def verify(ctx, api):
 			noLeaks(t, res, "x9z")
 		})
 	}
+}
+
+func TestRedactKeysMaskAShortValueInEvidenceDerivedFromTheCallsResult(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/echo":
+			body, _ := io.ReadAll(r.Body)
+			w.Write(body)
+		case "/broken":
+			// Not JSON, so .json() fails quoting it.
+			fmt.Fprint(w, `{"pin": "x9z", "user": "visible-user"`)
+		default:
+			fmt.Fprint(w, `{"pin": "x9z", "user": "visible-user"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	config := httpConfig(srv.URL, "")
+	for name, tc := range map[string]struct {
+		body    string
+		verdict assay.Verdict
+	}{
+		"poll attempt":  {`poll(lambda: api.get("/", redact = ["pin"]), until = lambda r: False, timeout = "50ms", interval = "10ms", check = False)`, assay.VerdictPass},
+		"expectation":   {`expect(api.get("/", redact = ["pin"]).json(), "body").to_equal({})`, assay.VerdictFail},
+		"log":           {`ctx.log("got", api.get("/", redact = ["pin"]).json())`, assay.VerdictPass},
+		"copy logged":   {`ctx.log("got", dict(api.get("/", redact = ["pin"]).json()))`, assay.VerdictPass},
+		"sent back":     {`api.post("/echo", json = api.get("/", redact = ["pin"]).json())`, assay.VerdictPass},
+		"cleanup":       {`ctx.defer(ctx.log, "undo", api.get("/", redact = ["pin"]).json())`, assay.VerdictPass},
+		"result method": {`api.get("/broken", redact = ["pin"]).json()`, assay.VerdictFail},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := project(t, map[string]string{
+				"config.yaml": config,
+				"flows/derive.star": `"""Writes evidence derived from a result with a short value under its redact keys."""
+
+def verify(ctx, api):
+    ctx.step("Call")
+    ` + tc.body + `
+`,
+			})
+
+			res := runWith(t, root, assay.RunOptions{})
+
+			if v := flowVerdict(t, res); v.Verdict != tc.verdict {
+				t.Fatalf("verdict = %q (%s), want %q", v.Verdict, v.Reason, tc.verdict)
+			}
+			if raw, _ := os.ReadFile(filepath.Join(res.RunDir, "events.jsonl")); !strings.Contains(string(raw), "visible-user") {
+				t.Fatalf("events do not hold the result's other values")
+			}
+			noLeaks(t, res, "x9z")
+		})
+	}
+}
+
+func TestRedactKeysMaskAValueUnderASensitiveKeyInAnExpectationsDifferingPaths(t *testing.T) {
+	for name, call := range map[string]string{
+		"to_equal":           `expect({"pin": "x9z", "n": 1}, "body").to_equal({"n": 2})`,
+		"to_equal missing":   `expect({"n": 1}, "body").to_equal({"pin": "x9z"})`,
+		"to_equal nested":    `expect({"a": [{"pin": "x9z"}]}, "body").to_equal({"a": [{"pin": "y8w"}]})`,
+		"to_equal quoted":    `expect({"x-pin": "x9z"}, "body").to_equal({"x-pin": "y8w"})`,
+		"to_equal tuple key": `expect({(1, 2): {"pin": "x9z"}}, "body").to_equal({(1, 2): {"pin": "y8w"}})`,
+		"to_contain":         `expect({"items": [{"pin": "x9z"}]}, "body").to_contain({"items": [{"pin": "y8w"}]})`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := project(t, map[string]string{
+				"config.yaml": secretShellConfig("unused") + "redact: { keys: [pin, x-pin] }\n",
+				"flows/diff.star": `"""Fails an expectation that differs under a sensitive key."""
+
+def verify(ctx, shell):
+    ctx.step("Compare")
+    ` + call + `
+`,
+			})
+
+			res := runWith(t, root, assay.RunOptions{})
+
+			if v := flowVerdict(t, res); v.Verdict != assay.VerdictFail || !strings.Contains(v.Reason, "[REDACTED]") {
+				t.Fatalf("verdict = %q (%s), want a failure masking the differing value", v.Verdict, v.Reason)
+			}
+			noLeaks(t, res, "x9z", "y8w")
+		})
+	}
+}
+
+func TestRedactKeysOfACallStayInItsFlow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"pin": "x9z"}`)
+	}))
+	t.Cleanup(srv.Close)
+	root := project(t, map[string]string{
+		"config.yaml": httpConfig(srv.URL, ""),
+		// Flows run in the order of their ids, so a_keys runs first.
+		"flows/a_keys.star": `"""Makes a call with redact= keys."""
+
+def verify(ctx, api):
+    ctx.step("Call")
+    api.get("/", redact = ["pin"])
+`,
+		"flows/b_plain.star": `"""Logs a value under the same key, which is not sensitive here."""
+
+def verify(ctx, api):
+    ctx.step("Log")
+    ctx.log("plain", {"pin": "kept-in-b"})
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	passes(t, res)
+	if raw, _ := os.ReadFile(filepath.Join(res.RunDir, "events.jsonl")); !strings.Contains(string(raw), "kept-in-b") {
+		t.Errorf("a call's redact= keys masked evidence of a later flow")
+	}
+	noLeaks(t, res, "x9z")
 }

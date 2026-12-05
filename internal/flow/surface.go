@@ -143,19 +143,22 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	for k, a := range goArgs {
 		recorded[k] = toEvidence(a)
 	}
+	// The call's own redact= keys are sensitive in its evidence and in all
+	// the flow writes after it, for the result can flow anywhere once it
+	// is returned: into a poll attempt, an expectation, a log or another
+	// call. A value under one of them, sent or obtained, is also
+	// registered before the event that holds it is written, so evidence
+	// that holds it under no sensitive key, such as a response that echoes
+	// it, does not hold it either.
+	st.rec.Redactor = st.rec.Redactor.With(keys)
 	redactor := st.rec.Redactor
-	// The call's own redact= keys are sensitive in its evidence alone. A
-	// value under one of them, sent or obtained, is registered before the
-	// event that holds it is written, so neither that event nor later
-	// evidence, such as a response that echoes it, holds it.
-	callRedactor := redactor.With(keys)
 	registerUnder := func(v any) {
 		for _, value := range redact.Under(keys, v) {
 			redactor.Add(name, value)
 		}
 	}
 	registerUnder(goArgs)
-	seq := st.emitWorkWith(thread, callRedactor, evidence.CallStarted, &evidence.CallStartedData{
+	seq := st.emitWorkWith(thread, redactor, evidence.CallStarted, &evidence.CallStartedData{
 		Surface: v.s.Name, Type: v.s.Type.Name, Primitive: p.Name, Args: recorded,
 	})
 	st.noteCall(seq)
@@ -165,7 +168,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	defer cancel()
 	c := surface.NewCall(ctx, v.s.Instance, goArgs, surface.Redaction{
 		Register:  func(value string) { redactor.Add(name, value) },
-		Sensitive: callRedactor.Sensitive,
+		Sensitive: redactor.Sensitive,
 	}).WithFlowInstance(v.s.FlowInstance)
 	result, err := p.Func(c)
 	var derived *Surface
@@ -216,7 +219,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 		finished.Error = err.Error()
 	}
 	registerUnder(finished)
-	finishedSeq := st.rec.FinishWith(callRedactor, evidence.CallFinished, start, finished)
+	finishedSeq := st.rec.FinishWith(redactor, evidence.CallFinished, start, finished)
 
 	switch {
 	case derived != nil:
@@ -229,9 +232,9 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, StopReason(st.ctx))}
 	}
 	if !errors.As(err, &serr) {
-		st.unclassified(v.s.Type.Name, name, finishedSeq, err, callRedactor)
+		st.unclassified(v.s.Type.Name, name, finishedSeq, err, redactor)
 	}
-	return classifyCall(where, name, err, check, callRedactor)
+	return classifyCall(where, name, err, check, redactor)
 }
 
 // unclassified records, once per primitive and flow, a finding for a surface
@@ -401,7 +404,10 @@ func (o *objectValue) Attr(name string) (starlark.Value, error) {
 			}
 			res, err := m.Func(o.v, goArgs)
 			if err != nil {
-				return classifyCall(callerPos(thread).String(), full, err, true, nil)
+				// The error can quote the result, so it is masked under the
+				// keys of the calls the flow has made, the one that returned
+				// the result among them.
+				return classifyCall(callerPos(thread).String(), full, err, true, stateOf(thread).rec.Redactor)
 			}
 			return toStarlark(res), nil
 		}), nil

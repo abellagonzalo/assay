@@ -7,7 +7,9 @@
 //   - the value under every sensitive key (a header name, or a JSON or
 //     form key) by [REDACTED], in maps and in text that holds JSON or form
 //     data, also JSON escaped inside a string however many times, and the
-//     value of every sensitive header in a `Name: value` line of text.
+//     value of every sensitive header in a `Name: value` line of text, and
+//     the rest of the line after an expectation's differing path that goes
+//     through a sensitive key.
 //     Under a sensitive key, every value in a list, map, JSON array or JSON
 //     object is masked, however deep;
 //   - the userinfo of every URL, by [REDACTED].
@@ -25,6 +27,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -123,11 +126,13 @@ func newMatcher(names []string) matcher {
 	return m
 }
 
-// With gives a Redactor that also treats keys as sensitive, for the
-// evidence of one call. It shares r's registered values and counts: a
-// value either registers is redacted by both. r is left as it was.
+// With gives a Redactor that also treats keys as sensitive, such as a
+// call's redact= keys for the rest of its flow, or r itself when it
+// treats every one of them as sensitive already. It shares r's
+// registered values and counts: a value either registers is redacted by
+// both. r is left as it was.
 func (r *Redactor) With(keys []string) *Redactor {
-	if r == nil || len(keys) == 0 {
+	if r == nil || !slices.ContainsFunc(keys, func(k string) bool { return k != "" && !r.keys[strings.ToLower(k)] }) {
 		return r
 	}
 	w := build(r.headers, slices.Concat(slices.Collect(maps.Keys(r.keys)), keys))
@@ -247,8 +252,8 @@ func (r *Redactor) String(s string) string {
 }
 
 // Keys gives s with the value under every sensitive key masked, in JSON
-// and form text and in header lines, and nothing else redacted: no
-// registered value is replaced or counted.
+// and form text, in header lines and after differing paths, and nothing
+// else redacted: no registered value is replaced or counted.
 func (r *Redactor) Keys(s string) string {
 	if r == nil || s == "" {
 		return s
@@ -262,7 +267,108 @@ func (r *Redactor) Keys(s string) string {
 	if strings.Contains(s, "=") {
 		s = r.formText.ReplaceAllString(s, "${1}"+Mask)
 	}
+	if strings.Contains(s, "$") {
+		s = r.pathLines(s)
+	}
 	return s
+}
+
+// pathLines gives s with the rest of the line masked after every path
+// that goes through a sensitive key, in any text, written as an
+// expectation's differing paths show one, such as `$.items[0].pin: expected "x9z", got "a1b"`: a "$"
+// at the start of s or after whitespace, then segments .key, ["key"],
+// [n] or [?], then ": ".
+func (r *Redactor) pathLines(s string) string {
+	var out strings.Builder
+	i := 0
+	for i < len(s) {
+		j := strings.IndexByte(s[i:], '$')
+		if j < 0 {
+			break
+		}
+		j += i
+		if j > 0 && !strings.ContainsRune(" \t\r\n", rune(s[j-1])) {
+			out.WriteString(s[i : j+1])
+			i = j + 1
+			continue
+		}
+		end, sensitive := r.path(s, j)
+		if end < 0 || !sensitive {
+			out.WriteString(s[i : j+1])
+			i = j + 1
+			continue
+		}
+		out.WriteString(s[i:end])
+		out.WriteString(Mask)
+		i = end
+		if nl := strings.IndexAny(s[end:], "\r\n"); nl >= 0 {
+			i += nl
+		} else {
+			i = len(s)
+		}
+	}
+	out.WriteString(s[i:])
+	return out.String()
+}
+
+// path parses the path that starts at s[start], a "$", and gives where
+// the value after its ": " starts, or -1 when no path followed by ": "
+// starts there, and whether one of its keys is sensitive.
+func (r *Redactor) path(s string, start int) (int, bool) {
+	sensitive := false
+	i := start + 1
+	for i < len(s) {
+		switch s[i] {
+		case '.':
+			j := i + 1
+			for j < len(s) && (s[j] == '_' || s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || j > i+1 && s[j] >= '0' && s[j] <= '9') {
+				j++
+			}
+			if j == i+1 {
+				return -1, false
+			}
+			sensitive = sensitive || r.keys[strings.ToLower(s[i+1:j])]
+			i = j
+			continue
+		case '[':
+			j := i + 1
+			if j < len(s) && s[j] == '"' {
+				// A quoted key, as Starlark shows it: escapes start with a
+				// backslash.
+				k := j + 1
+				for k < len(s) && s[k] != '"' {
+					if s[k] == '\\' {
+						k++
+					}
+					k++
+				}
+				if k+1 >= len(s) || s[k+1] != ']' {
+					return -1, false
+				}
+				key := s[j+1 : k]
+				if u, err := strconv.Unquote(s[j : k+1]); err == nil {
+					key = u
+				}
+				sensitive = sensitive || r.keys[strings.ToLower(key)]
+				i = k + 2
+				continue
+			}
+			// An index, [?], or another key as Starlark shows it, such
+			// as [(1, 2)].
+			k := strings.IndexByte(s[j:], ']')
+			if k < 0 || strings.ContainsAny(s[j:j+k], "\r\n") {
+				return -1, false
+			}
+			i = j + k + 1
+			continue
+		case ':':
+			if i+1 < len(s) && s[i+1] == ' ' {
+				return i + 2, sensitive
+			}
+		}
+		return -1, false
+	}
+	return -1, false
 }
 
 // jsonKeys gives s with the value under every sensitive key in JSON text

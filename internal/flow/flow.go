@@ -299,6 +299,10 @@ type Result struct {
 // derive from runID.
 func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface, secrets map[string]string) Result {
 	st := &state{ctx: ctx, rec: rec, root: fl.root, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets, modules: map[string]starlark.StringDict{}}
+	// A call's redact= keys extend the Recorder's Redactor for the rest of
+	// the flow, cleanups included; the next flow starts with the run's.
+	runRedactor := rec.Redactor
+	defer func() { rec.Redactor = runRedactor }()
 	var res Result
 	surfaces, closeFlow, err := fl.openFlowInstances(st, surfaces)
 	if err != nil {
@@ -319,6 +323,9 @@ func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, sur
 	cleanupFindings := fl.runCleanups(st)
 	closeFlow()
 	res.Findings = append(st.findings, cleanupFindings...)
+	// The reason can quote a result, and is written after the flow ends,
+	// with the run's Redactor, so the flow's keys mask it here.
+	res.Reason = rec.Redactor.Keys(res.Reason)
 	return res
 }
 

@@ -209,7 +209,8 @@ func (c *Call) Redact(value string) {
 
 // Sensitive says whether the call's evidence redacts the value under a
 // header name, or a JSON or form key, called name, whatever the value: a
-// sensitive key of the run, or one the call was given with redact=.
+// sensitive key of the run, or one this call or an earlier call of the
+// flow was given with redact=.
 func (c *Call) Sensitive(name string) bool {
 	return c.redaction.Sensitive != nil && c.redaction.Sensitive(name)
 }

@@ -53,7 +53,7 @@ A named sensitive value, such as a password or token, that the engine resolves a
 _Avoid_: Credential, password, sensitive var
 
 **Sensitive key**:
-A header name, or a JSON or form key, whose value is masked wherever it appears in evidence; it comes from the defaults, the project's redaction config, or one call's `redact=`.
+A header name, or a JSON or form key, whose value is masked wherever it appears in evidence; it comes from the defaults, the project's redaction config, or a call's `redact=`, from that call to the end of its flow.
 _Avoid_: Secret key, redacted field
 
 **Registered value**:

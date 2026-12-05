@@ -74,7 +74,7 @@ Every primitive of every surface also takes three parameters of its own, which t
 | --- | --- |
 | `check` | Default `True`: a protocol failure (a non-zero exit, a database error, a cross-origin redirect) ends the phase. `check=False` returns the result instead, with the failure readable on it. |
 | `timeout` | The call's limit: the call's own, else `defaults.timeouts.call` in config, else {{CALL_TIMEOUT}}. |
-| `redact` | Keys (headers, JSON keys, form keys) whose values this one call masks in its evidence, and in the evidence of what it returned. |
+| `redact` | Keys (headers, JSON keys, form keys) whose values are masked in this call's evidence and in all evidence the flow records after it, cleanups included, however short the value. Masking by key needs the key: a value you take out from under it, such as `res.json()["pin"]`, is masked only if it is at least 6 bytes long. |
 
 A transport failure (connect, DNS, TLS, tunnel, call timeout) is always an `error` of kind `environment`, whatever `check` says. Nothing retries: not a call, not a flow.
 
