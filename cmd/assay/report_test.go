@@ -105,3 +105,39 @@ func TestReportOnAnUnknownRunIsAUsageError(t *testing.T) {
 		t.Errorf("report without runs exited %d, want 64: %s", r.code, r.stderr)
 	}
 }
+
+func TestReportFormatJUnitRerendersJUnitAlone(t *testing.T) {
+	root, runs := twoRuns(t)
+	path := filepath.Join(runs[1], "junit.xml")
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the run wrote no junit.xml: %v", err)
+	}
+	os.Remove(path)
+	os.Remove(filepath.Join(runs[1], "report.md"))
+	r := assay(t, root, "report", "--format", "junit")
+	if r.code != 0 {
+		t.Fatalf("report exited %d: %s", r.code, r.stderr)
+	}
+	// The temporary directory may print through a symlink.
+	if want := filepath.Join(filepath.Base(runs[1]), "junit.xml"); !strings.HasSuffix(strings.TrimSpace(r.stdout), want) {
+		t.Errorf("stdout = %q, want the path it wrote, ending in %s", r.stdout, want)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(want) {
+		t.Errorf("re-rendered junit.xml differs:\n%s\nwant:\n%s", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(runs[1], "report.md")); err == nil {
+		t.Errorf("--format junit rendered report.md too")
+	}
+}
+
+func TestReportOnAnUnknownFormatIsAUsageError(t *testing.T) {
+	root, _ := twoRuns(t)
+	r := assay(t, root, "report", "--format", "html")
+	if r.code != 64 {
+		t.Errorf("report --format html exited %d, want 64: %s", r.code, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "html") {
+		t.Errorf("stderr = %q, want it to name the format", r.stderr)
+	}
+}

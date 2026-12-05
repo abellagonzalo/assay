@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/abellagonzalo/assay/evidence"
-	"github.com/abellagonzalo/assay/internal/leftover"
 )
 
 // Summarize gives the one-line form of a call of a surface type's
@@ -24,8 +23,7 @@ type Summarize func(surfaceType, primitive string, args map[string]any, result a
 // run_finished renders as incomplete, and each of its cleanups with no
 // recorded outcome as an "outcome unknown" finding listing its leftovers.
 func Markdown(run *evidence.Run, summarize Summarize) []byte {
-	r := &markdown{run: run, summarize: summarize, events: map[int64]evidence.Event{}, minted: map[string][]string{}, cleaned: map[int64]bool{}}
-	r.index(run.Events)
+	r := &markdown{index: newIndex(run), summarize: summarize}
 	r.header()
 	r.findings()
 	r.preflight()
@@ -37,77 +35,9 @@ func Markdown(run *evidence.Run, summarize Summarize) []byte {
 }
 
 type markdown struct {
+	*index
 	b         strings.Builder
-	run       *evidence.Run
 	summarize Summarize
-	events    map[int64]evidence.Event
-
-	started       *evidence.Event
-	finished      *evidence.Event
-	problems      []evidence.Event
-	findingEvents []evidence.Event
-	flows         []*flowEvents
-
-	// minted are the uids each flow minted, in order; defers are the
-	// defer_registered events, and cleaned the seqs of those a
-	// cleanup_finished gives the outcome of.
-	minted  map[string][]string
-	defers  []evidence.Event
-	cleaned map[int64]bool
-}
-
-// flowEvents are the events of one flow, in order.
-type flowEvents struct {
-	id       string
-	started  *evidence.Event
-	finished *evidence.Event
-	events   []evidence.Event
-}
-
-func (r *markdown) index(events []evidence.Event) {
-	byID := map[string]*flowEvents{}
-	for i := range events {
-		e := events[i]
-		r.events[e.Seq] = e
-		switch e.Type {
-		case evidence.RunStarted:
-			r.started = &events[i]
-			continue
-		case evidence.RunFinished:
-			r.finished = &events[i]
-			continue
-		case evidence.PreflightProblem:
-			r.problems = append(r.problems, e)
-			continue
-		case evidence.Finding:
-			r.findingEvents = append(r.findingEvents, e)
-		case evidence.DeferRegistered:
-			r.defers = append(r.defers, e)
-		}
-		switch d := e.Payload.(type) {
-		case *evidence.UIDData:
-			r.minted[e.Flow] = append(r.minted[e.Flow], d.UID)
-		case *evidence.CleanupFinishedData:
-			r.cleaned[d.Defer] = true
-		}
-		if e.Flow == "" {
-			continue
-		}
-		f := byID[e.Flow]
-		if f == nil {
-			f = &flowEvents{id: e.Flow}
-			byID[e.Flow] = f
-			r.flows = append(r.flows, f)
-		}
-		switch e.Type {
-		case evidence.FlowStarted:
-			f.started = &events[i]
-		case evidence.FlowFinished:
-			f.finished = &events[i]
-		default:
-			f.events = append(f.events, e)
-		}
-	}
 }
 
 func (r *markdown) p(format string, args ...any) {
@@ -193,15 +123,7 @@ func (r *markdown) insecure() {
 
 func (r *markdown) findings() {
 	r.p("## Findings\n\n")
-	// In an incomplete run, a cleanup with no recorded outcome is one the
-	// run never got to, or was running when its process died: what it
-	// was to undo may remain.
-	var unrecorded []evidence.Event
-	for _, e := range r.defers {
-		if r.finished == nil && !r.cleaned[e.Seq] {
-			unrecorded = append(unrecorded, e)
-		}
-	}
+	unrecorded := r.unrecorded()
 	if len(r.findingEvents) == 0 && len(unrecorded) == 0 {
 		r.p("None.\n\n")
 		return
@@ -213,8 +135,8 @@ func (r *markdown) findings() {
 	}
 	for _, e := range unrecorded {
 		dr := e.Payload.(*evidence.DeferRegisteredData)
-		r.p("- %s: cleanup %s (registered %s) outcome unknown: %s\n", flowLink(e.Flow), r.cleanupCall(dr), cite(e.Seq), text("the evidence holds no cleanup_finished for it"))
-		r.leftovers(leftover.Find(r.minted[e.Flow], r.value(dr.Args), r.value(dr.Kwargs)))
+		r.p("- %s: cleanup %s (registered %s) outcome unknown: %s\n", flowLink(e.Flow), r.cleanupCall(dr), cite(e.Seq), text(noOutcome))
+		r.leftovers(r.unrecordedLeftovers(e))
 	}
 	r.p("\n")
 }
@@ -229,17 +151,6 @@ func (r *markdown) leftovers(uids []string) {
 		codes = append(codes, code(l))
 	}
 	r.p("  - Leftovers: %s\n", strings.Join(codes, ", "))
-}
-
-// value gives v, or the list or dict an artifact v refers to when it can
-// be read; otherwise v as it is.
-func (r *markdown) value(v any) any {
-	if a, ok := v.(evidence.Artifact); ok && a.JSON {
-		if read, err := r.run.ReadValue(a); err == nil {
-			return read
-		}
-	}
-	return v
 }
 
 // finding gives a finding as one line: for a cleanup, the call it would
@@ -285,11 +196,6 @@ func (r *markdown) cleanupCall(dr *evidence.DeferRegisteredData) string {
 	return code(dr.Name + "(" + strings.Join(args, ", ") + ")")
 }
 
-// preflightFailed says the run ended with a failed pre-flight.
-func (r *markdown) preflightFailed() bool {
-	return r.finished != nil && r.finished.Payload.(*evidence.RunFinishedData).Outcome == evidence.OutcomePreflightFailed
-}
-
 func (r *markdown) preflight() {
 	failed := r.preflightFailed()
 	if len(r.problems) == 0 && !failed {
@@ -310,14 +216,7 @@ func (r *markdown) preflight() {
 // line of its own.
 func (r *markdown) problem(pd *evidence.ProblemData) {
 	r.p("%s %s: %s", pd.Severity, code(pd.Code), text(oneLine(pd.Message)))
-	if pd.File != "" {
-		loc := pd.File
-		if pd.Line > 0 {
-			loc += fmt.Sprintf(":%d", pd.Line)
-			if pd.Col > 0 {
-				loc += fmt.Sprintf(":%d", pd.Col)
-			}
-		}
+	if loc := location(pd); loc != "" {
 		r.p(" at %s", code(loc))
 	}
 	r.p("\n")
@@ -346,9 +245,7 @@ func (r *markdown) summary() {
 	counts := map[evidence.Verdict]int{}
 	type row struct{ flow, verdict, dur, reason string }
 	var rows []row
-	listed := map[string]bool{}
 	for _, f := range r.flows {
-		listed[f.id] = true
 		v, dur, reason := evidence.Verdict(""), "", ""
 		if f.finished != nil {
 			ff := f.finished.Payload.(*evidence.FlowFinishedData)
@@ -364,12 +261,10 @@ func (r *markdown) summary() {
 		rows = append(rows, row{flowLink(f.id), verdictLabel(v), dur, text(cut(oneLine(reason)))})
 	}
 	// A failed pre-flight starts no flow; run_started names them all.
-	if r.started != nil && r.preflightFailed() {
-		for _, id := range r.started.Payload.(*evidence.RunStartedData).Flows {
-			if !listed[id] {
-				counts[evidence.VerdictSkipped]++
-				rows = append(rows, row{text(id), verdictLabel(evidence.VerdictSkipped), "", "preflight"})
-			}
+	if r.preflightFailed() {
+		for _, id := range r.unstarted() {
+			counts[evidence.VerdictSkipped]++
+			rows = append(rows, row{text(id), verdictLabel(evidence.VerdictSkipped), "", "preflight"})
 		}
 	}
 	r.p("%d pass, %d fail, %d error, %d skipped\n\n", counts[evidence.VerdictPass], counts[evidence.VerdictFail], counts[evidence.VerdictError], counts[evidence.VerdictSkipped])
@@ -442,32 +337,6 @@ func (r *markdown) phaseDuration(events []evidence.Event) string {
 	return ""
 }
 
-// cause gives the event that ended a flow that did not pass: its last
-// failed expectation, failed call, problem or unmatched poll.
-func (r *markdown) cause(f *flowEvents) *evidence.Event {
-	var out *evidence.Event
-	for i, e := range f.events {
-		if e.Phase == "" || e.Attempt > 0 {
-			continue
-		}
-		failed := false
-		switch d := e.Payload.(type) {
-		case *evidence.ExpectData:
-			failed = !d.OK
-		case *evidence.CallFinishedData:
-			failed = d.Error != ""
-		case *evidence.ProblemData:
-			failed = d.Severity == evidence.SeverityError
-		case *evidence.PollFinishedData:
-			failed = d.Outcome != evidence.PollMatched
-		}
-		if failed {
-			out = &f.events[i]
-		}
-	}
-	return out
-}
-
 func (r *markdown) excerpt(f *flowEvents, ff *evidence.FlowFinishedData, cause *evidence.Event) {
 	if ff.Verdict == evidence.VerdictSkipped {
 		r.p("Skipped (%s): %s\n\n", cite(f.finished.Seq), text(oneLine(ff.Reason)))
@@ -480,29 +349,8 @@ func (r *markdown) excerpt(f *flowEvents, ff *evidence.FlowFinishedData, cause *
 			label += " (" + string(ff.Kind) + ")"
 		}
 	}
-	at := cite(f.finished.Seq)
-	if cause != nil {
-		at = cite(cause.Seq)
-		if cf, ok := cause.Payload.(*evidence.CallFinishedData); ok {
-			at = cite(cf.Call)
-		}
-	}
-	r.p("**%s** at %s:\n\n", label, at)
-	body := ff.Reason
-	if cause != nil {
-		if ed, ok := cause.Payload.(*evidence.ExpectData); ok {
-			var lines []string
-			if ed.Message != "" {
-				lines = append(lines, ed.Message)
-			}
-			lines = append(lines, ed.Paths...)
-			if ed.PathsOmitted > 0 {
-				lines = append(lines, fmt.Sprintf("… and %d more paths", ed.PathsOmitted))
-			}
-			lines = append(lines, "expected: "+compact(ed.Expected), "actual:   "+compact(ed.Actual))
-			body = fmt.Sprintf("expect(…, %q).%s:\n%s", ed.Label, matcher(ed), strings.Join(lines, "\n"))
-		}
-	}
+	at, body := r.failure(f, ff, cause)
+	r.p("**%s** at %s:\n\n", label, cite(at))
 	r.p("%s\n", block("text", body))
 }
 

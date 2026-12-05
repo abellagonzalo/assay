@@ -21,10 +21,33 @@ const (
 	// FormatMarkdown is report.md: a header, the findings, a summary table
 	// and a section per flow, every item citing its e<seq> anchor.
 	FormatMarkdown Format = "markdown"
+	// FormatJUnit is junit.xml: one testsuite for the run and one
+	// testcase per flow, for CI dashboards.
+	FormatJUnit Format = "junit"
 )
 
 // ReportFile is the name of the Markdown report inside a run directory.
 const ReportFile = "report.md"
+
+// JUnitFile is the name of the JUnit report inside a run directory.
+const JUnitFile = "junit.xml"
+
+// formats are the report formats, in the order a run renders them.
+var formats = []Format{FormatMarkdown, FormatJUnit}
+
+// renderers give, for each format, the file it writes and how it renders
+// a run's evidence.
+var renderers = map[Format]struct {
+	file   string
+	render func(*evidence.Run) []byte
+}{
+	FormatMarkdown: {ReportFile, func(run *evidence.Run) []byte { return report.Markdown(run, summarize) }},
+	FormatJUnit:    {JUnitFile, report.JUnit},
+}
+
+// File gives the name of the file format renders inside a run directory,
+// or "" for a format Render does not know.
+func (f Format) File() string { return renderers[f].file }
 
 // ErrUnknownFormat is returned by Render for a format it does not know.
 // It is a usage error.
@@ -35,18 +58,20 @@ var ErrUnknownFormat = fmt.Errorf("%w: unknown report format", ErrUsage)
 var ErrUnknownRun = fmt.Errorf("%w: no such run", ErrUsage)
 
 // Render renders the evidence in the run directory runDir as a report in
-// format, written into runDir, replacing any report there. A report shows
-// nothing the evidence does not hold, so rendering the same evidence, in
-// any directory, always gives the same file.
+// format, written into runDir as format.File(), replacing any report
+// there. A report shows nothing the evidence does not hold, so
+// rendering the same evidence, in any directory, always gives the same
+// file.
 func Render(runDir string, format Format) error {
-	if format != FormatMarkdown {
-		return fmt.Errorf("%w %q; formats are %s", ErrUnknownFormat, format, FormatMarkdown)
+	r, ok := renderers[format]
+	if !ok {
+		return fmt.Errorf("%w %q; formats are %s, %s", ErrUnknownFormat, format, FormatMarkdown, FormatJUnit)
 	}
 	run, err := evidence.ReadRun(runDir)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(runDir, ReportFile), report.Markdown(run, summarize), 0o644)
+	return os.WriteFile(filepath.Join(runDir, r.file), r.render(run), 0o644)
 }
 
 // summarize gives a call's one-line form from its surface type's

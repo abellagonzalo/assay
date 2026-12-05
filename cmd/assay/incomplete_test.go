@@ -1,7 +1,9 @@
 package main_test
 
 import (
+	"encoding/xml"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -11,10 +13,9 @@ import (
 	"github.com/abellagonzalo/assay/evidence"
 )
 
-func TestSigkillMidFlowLeavesEvidenceThatRendersAsIncomplete(t *testing.T) {
-	root := writeProject(t, map[string]string{
-		".assay/config.yaml": terminalConfig,
-		".assay/flows/a.star": `"""Creates a customer, then waits long enough to be killed."""
+// killedFlow creates a customer, registers its cleanup, then waits long
+// enough to be killed.
+const killedFlow = `"""Creates a customer, then waits long enough to be killed."""
 
 def delete_customer(ctx, name):
     ctx.log("deleted " + name)
@@ -24,8 +25,12 @@ def verify(ctx, shell):
     name = ctx.uid("cust")
     ctx.defer(delete_customer, ctx, name)
     shell.run("sleep 30")
-`,
-	})
+`
+
+// killRun runs the project at root and SIGKILLs it during flow a's call,
+// leaving an incomplete run, whose directory it gives.
+func killRun(t *testing.T, root string) string {
+	t.Helper()
 	cmd := exec.Command(binary, "run")
 	cmd.Dir = root
 	if err := cmd.Start(); err != nil {
@@ -36,6 +41,19 @@ def verify(ctx, shell):
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
+	dirs, _ := filepath.Glob(filepath.Join(root, ".assay", "runs", "*"))
+	if len(dirs) != 1 {
+		t.Fatalf("runs = %v, want one", dirs)
+	}
+	return dirs[0]
+}
+
+func TestSigkillMidFlowLeavesEvidenceThatRendersAsIncomplete(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":  terminalConfig,
+		".assay/flows/a.star": killedFlow,
+	})
+	dir := killRun(t, root)
 
 	var registered int64
 	var uid string
@@ -53,11 +71,10 @@ def verify(ctx, shell):
 		t.Fatalf("the incomplete run recorded no defer_registered or uid")
 	}
 
-	dirs, _ := filepath.Glob(filepath.Join(root, ".assay", "runs", "*"))
-	if r := assay(t, root, "report", dirs[0]); r.code != 0 {
+	if r := assay(t, root, "report", dir); r.code != 0 {
 		t.Fatalf("report exited %d: %s", r.code, r.stderr)
 	}
-	got := readReport(t, dirs[0])
+	got := readReport(t, dir)
 	if !strings.Contains(got, "**Outcome:** incomplete") {
 		t.Errorf("report does not mark the run incomplete:\n%s", got)
 	}
@@ -65,5 +82,49 @@ def verify(ctx, shell):
 	unknown := regexp.MustCompile(fmt.Sprintf(`(?m)^- .*delete_customer.*registered \[e%d\]\(#e%d\).*outcome unknown.*\n  - Leftovers: `+"`%s`$", registered, registered, regexp.QuoteMeta(uid)))
 	if !unknown.MatchString(findings) {
 		t.Errorf("findings do not show the cleanup registered at e%d as outcome unknown with leftover %s:\n%s", registered, uid, findings)
+	}
+}
+
+func TestSigkillMidRunRendersJUnitWithATestcasePerSelectedFlow(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		".assay/config.yaml":  terminalConfig,
+		".assay/flows/a.star": killedFlow,
+		".assay/flows/b.star": passing,
+	})
+	dir := killRun(t, root)
+	if r := assay(t, root, "report", "--format", "junit", dir); r.code != 0 {
+		t.Fatalf("report exited %d: %s", r.code, r.stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "junit.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Suite struct {
+			Tests     int    `xml:"tests,attr"`
+			SystemErr string `xml:"system-err"`
+			Cases     []struct {
+				Name    string    `xml:"name,attr"`
+				Error   *struct{} `xml:"error"`
+				Skipped *struct {
+					Message string `xml:"message,attr"`
+				} `xml:"skipped"`
+			} `xml:"testcase"`
+		} `xml:"testsuite"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("junit.xml does not parse: %v\n%s", err, data)
+	}
+	if doc.Suite.Tests != 2 || len(doc.Suite.Cases) != 2 {
+		t.Fatalf("want a testcase for each of a and b:\n%s", data)
+	}
+	if a := doc.Suite.Cases[0]; a.Name != "a" || a.Error == nil {
+		t.Errorf("want a, which was running, to error:\n%s", data)
+	}
+	if b := doc.Suite.Cases[1]; b.Name != "b" || b.Skipped == nil || !strings.Contains(b.Skipped.Message, "incomplete") {
+		t.Errorf("want b, which never started, skipped as the run is incomplete:\n%s", data)
+	}
+	if !strings.Contains(doc.Suite.SystemErr, "outcome unknown") || !strings.Contains(doc.Suite.SystemErr, "cust-") {
+		t.Errorf("system-err does not show the cleanup with no outcome and its leftover:\n%s", doc.Suite.SystemErr)
 	}
 }

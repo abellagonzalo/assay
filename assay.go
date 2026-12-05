@@ -1,6 +1,6 @@
 // Package assay runs reproducible QA flows. Open a project, then Run its
-// flows; each run writes its evidence, and the report.md rendered from it,
-// to .assay/runs/<run_id>/.
+// flows; each run writes its evidence, and the report.md and junit.xml
+// rendered from it, to .assay/runs/<run_id>/.
 package assay
 
 import (
@@ -346,11 +346,11 @@ type Finding struct {
 // the reachability of the surfaces they use, and records every problem it
 // finds as a preflight_problem event; if any blocks the run, no flow runs:
 // the run ends preflight_failed with every flow skipped. However the run
-// ends, it renders report.md from its evidence. A flow that uses
+// ends, it renders report.md and junit.xml from its evidence. A flow that uses
 // a surface the environment does not bind is skipped. Run returns an
 // error, and records nothing, for a usage error: a flow that does not
 // exist, or an invalid or already recorded opts.RunID. When writing the
-// evidence or report.md fails, it returns the error with the result.
+// evidence or a report fails, it returns the error with the result.
 func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	out := ""
 	if opts.Out != "" {
@@ -472,10 +472,14 @@ func (p *Project) finish(rec *record.Recorder, runStart time.Time, res *RunResul
 	if err := rec.Close(); err != nil {
 		return res, fmt.Errorf("writing evidence: %w", err)
 	}
-	if err := Render(res.RunDir, FormatMarkdown); err != nil {
-		return res, fmt.Errorf("writing %s: %w", ReportFile, err)
+	// Each report is written whether or not another could be.
+	var errs []error
+	for _, f := range formats {
+		if err := Render(res.RunDir, f); err != nil {
+			errs = append(errs, fmt.Errorf("writing %s: %w", f.File(), err))
+		}
 	}
-	return res, nil
+	return res, errors.Join(errs...)
 }
 
 // fallbackEnvironment gives the environment a run picks when it is given

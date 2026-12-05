@@ -43,9 +43,11 @@ commands:
                   defaults.environment) and record their evidence in
                   .assay/runs/<run_id>, or in --out, which must not exist or
                   be empty; --run-id replays an earlier run's identity
-  report [<run>]  re-render report.md from a run's evidence; <run> is a run
-                  id under .assay/runs/ or the path of a run directory
-                  (default: the newest run)
+  report [--format markdown|junit] [<run>]
+                  re-render report.md (or, with --format junit, junit.xml)
+                  from a run's evidence; <run> is a run id under
+                  .assay/runs/ or the path of a run directory (default: the
+                  newest run)
 
 selectors pick flows by id (checkout/pay), by path (.assay/flows/checkout/),
 or by glob over ids (checkout/*, **); none picks every flow. --tag, repeatable,
@@ -217,8 +219,9 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 func reportCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assay report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	format := fs.String("format", string(assay.FormatMarkdown), "the report to render: markdown or junit")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay report [<run>]\n")
+		fmt.Fprint(stderr, "usage: assay report [--format markdown|junit] [<run>]\n")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -233,7 +236,7 @@ func reportCmd(args []string, stdout, stderr io.Writer) int {
 	ref := fs.Arg(0)
 	dir, err := findRun(ref)
 	if err == nil {
-		err = assay.Render(dir, assay.FormatMarkdown)
+		err = assay.Render(dir, assay.Format(*format))
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
@@ -242,7 +245,7 @@ func reportCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return ExitFail
 	}
-	fmt.Fprintln(stdout, filepath.Join(dir, assay.ReportFile))
+	fmt.Fprintln(stdout, filepath.Join(dir, assay.Format(*format).File()))
 	return ExitOK
 }
 
