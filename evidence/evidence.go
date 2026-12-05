@@ -367,6 +367,13 @@ type ExpectData struct {
 	Message      string   `json:"message,omitempty"`
 	Paths        []string `json:"paths,omitempty"`
 	PathsOmitted int      `json:"paths_omitted,omitempty"`
+	// File (relative to the repo root), Line and Col locate the matcher
+	// call, and Stack is the Starlark call stack there, innermost first,
+	// each frame as file:line:col in function.
+	File  string   `json:"file,omitempty"`
+	Line  int32    `json:"line,omitempty"`
+	Col   int32    `json:"col,omitempty"`
+	Stack []string `json:"stack,omitempty"`
 }
 
 // PollStartedData is the payload of a poll_started event: how long the

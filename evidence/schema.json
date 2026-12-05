@@ -289,6 +289,21 @@
           "paths_omitted": {
             "type": "integer",
             "minimum": 1
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "col": {
+            "type": "integer"
+          },
+          "stack": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [

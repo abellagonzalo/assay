@@ -214,3 +214,42 @@ func (x *index) failure(f *flowEvents, ff *evidence.FlowFinishedData, cause *evi
 	}
 	return at, body
 }
+
+// Culprit gives the events that ended a flow that did not pass: the
+// failed expectation, or nil when something else ended it, and the call
+// that produced the value it judged, or that failed, as its call_started
+// and call_finished events. Each is nil when there is none.
+func Culprit(run *evidence.Run, flow string) (expect, start, finish *evidence.Event) {
+	x := newIndex(run)
+	for _, f := range x.flows {
+		if f.id != flow {
+			continue
+		}
+		cause := x.cause(f)
+		if cause == nil {
+			return nil, nil, nil
+		}
+		if _, ok := cause.Payload.(*evidence.ExpectData); ok {
+			expect = cause
+			// The producing call is the last one before the expectation.
+			for i := range f.events {
+				e := &f.events[i]
+				if e.Seq >= cause.Seq {
+					break
+				}
+				if _, ok := e.Payload.(*evidence.CallFinishedData); ok && e.Attempt == 0 {
+					finish = e
+				}
+			}
+		} else if _, ok := cause.Payload.(*evidence.CallFinishedData); ok {
+			finish = cause
+		}
+		if finish != nil {
+			if s, ok := x.events[finish.Payload.(*evidence.CallFinishedData).Call]; ok {
+				start = &s
+			}
+		}
+		return expect, start, finish
+	}
+	return nil, nil, nil
+}

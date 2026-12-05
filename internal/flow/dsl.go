@@ -274,6 +274,9 @@ func (e *expectation) judge(thread *starlark.Thread, name string, m matcher, exp
 		Actual:   toGo(e.actual),
 		OK:       ok,
 	}
+	pos := callerPos(thread)
+	data.File, data.Line, data.Col = pos.Filename(), pos.Line, pos.Col
+	data.Stack = stack(thread)
 	if !ok && e.negated {
 		data.Message = v.negatedFailed
 	} else if !ok {
@@ -284,6 +287,17 @@ func (e *expectation) judge(thread *starlark.Thread, name string, m matcher, exp
 		return nil, &expectationFailed{label: e.label, message: data.Message}
 	}
 	return starlark.None, nil
+}
+
+// stack gives the Starlark call stack of the builtin running on thread,
+// innermost frame first, each as file:line:col in function.
+func stack(thread *starlark.Thread) []string {
+	var out []string
+	for i := 1; i < thread.CallStackDepth(); i++ {
+		f := thread.CallFrame(i)
+		out = append(out, fmt.Sprintf("%s:%d:%d in %s", f.Pos.Filename(), f.Pos.Line, f.Pos.Col, f.Name))
+	}
+	return out
 }
 
 // expectationFailed ends a phase when an expectation does not hold.

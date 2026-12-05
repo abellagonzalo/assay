@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,19 +31,25 @@ const (
 const usage = `usage: assay <command> [arguments]
 
 commands:
-  check [--env <env>] [selector...]
+  check [--env <env>] [--json] [selector...]
                   check flows statically, touching no environment; exits 1 if
                   any problem blocks a run. --env also checks the flows
                   against that environment's config: it exists, the surfaces
                   they use are bound, and their primitives suit the bindings.
                   Unlike run, check never falls back to $ASSAY_ENV or
-                  defaults.environment; it hints at the one it did not check
+                  defaults.environment; it hints at the one it did not check.
+                  --json prints the problems as JSON
   run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
-      [--flow-timeout <d>] [--out <dir>] [selector...]
+      [--flow-timeout <d>] [--out <dir>] [--json] [-v] [--debug] [selector...]
                   run flows against an environment (default: $ASSAY_ENV, then
                   defaults.environment) and record their evidence in
                   .assay/runs/<run_id>, or in --out, which must not exist or
-                  be empty; --run-id replays an earlier run's identity
+                  be empty; --run-id replays an earlier run's identity.
+                  The live console is on stderr (one line per flow; -v adds
+                  steps and calls, --debug engine diagnostics) and only the
+                  final result is on stdout, as text or, with --json, as a
+                  summary with each fail's expectation, location, stack and
+                  producing call. Colour only on a terminal, never with NO_COLOR
   report [--format markdown|junit] [<run>]
                   re-render report.md (or, with --format junit, junit.xml)
                   from a run's evidence; <run> is a run id under
@@ -94,8 +101,11 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 0, "bound the whole run; when it fires the run ends aborted (default: none)")
 	flowTimeout := fs.Duration("flow-timeout", 0, "bound each flow whose header sets no timeout (default: defaults.timeouts.flow, then 10m)")
 	out := fs.String("out", "", "record the run in this directory, which must not exist or be empty (default: .assay/runs/<run_id>)")
+	asJSON := fs.Bool("json", false, "print the final result on stdout as JSON")
+	verbose := fs.Bool("v", false, "also show each step and call on the live console")
+	debug := fs.Bool("debug", false, "also print engine diagnostics on stderr; they are never evidence")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [--out <dir>] [selector...]\n")
+		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [--out <dir>] [--json] [-v] [--debug] [selector...]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -129,15 +139,20 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return ExitPreflight
 	}
+	if *debug {
+		debugf(stderr, "project root %s", p.Root())
+		debugf(stderr, "%d flows selected", len(flows))
+	}
 	ctx, stop := interruptible()
 	defer stop()
+	console := newConsole(stderr, *verbose)
 	res, err := p.Run(ctx, assay.RunOptions{
 		Env:         *env,
 		Flows:       flows,
 		RunID:       *runID,
 		Timeout:     *timeout,
 		FlowTimeout: *flowTimeout,
-		OnEvent:     func(e evidence.Event) { live(stderr, e) },
+		OnEvent:     console.event,
 		Args:        append([]string{"run"}, args...),
 		Out:         *out,
 	})
@@ -152,7 +167,17 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 	}
-	summarize(stdout, p.Root(), res)
+	if *debug {
+		debugf(stderr, "run directory %s", res.RunDir)
+	}
+	if *asJSON {
+		if err := printJSON(stdout, res, stderr); err != nil {
+			fmt.Fprintf(stderr, "assay: %v\n", err)
+			return ExitPreflight
+		}
+	} else {
+		summarize(stdout, p.Root(), res)
+	}
 	return exitCode(res)
 }
 
@@ -160,8 +185,9 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assay check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	env := fs.String("env", "", "also check against this environment's config, still resolving no ${…} and connecting to nothing; no fallback to $ASSAY_ENV or defaults.environment")
+	asJSON := fs.Bool("json", false, "print the problems on stdout as JSON")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay check [--env <env>] [selector...]\n")
+		fmt.Fprint(stderr, "usage: assay check [--env <env>] [--json] [selector...]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -199,6 +225,21 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 			return ExitUsage
 		}
 		return ExitFail
+	}
+	if *asJSON {
+		if problems == nil {
+			problems = assay.Problems{}
+		}
+		if err := writeJSON(stdout, struct {
+			Problems assay.Problems `json:"problems"`
+		}{problems}); err != nil {
+			fmt.Fprintf(stderr, "assay: %v\n", err)
+			return ExitFail
+		}
+		if problems.Blocking() {
+			return ExitFail
+		}
+		return ExitOK
 	}
 	counts := map[assay.Severity]int{}
 	for _, pr := range problems {
@@ -299,18 +340,6 @@ type tagList []string
 func (t *tagList) String() string     { return strings.Join(*t, ",") }
 func (t *tagList) Set(v string) error { *t = append(*t, v); return nil }
 
-// live prints a line on the console for each pre-flight problem and as
-// each flow finishes.
-func live(w io.Writer, e evidence.Event) {
-	switch e.Type {
-	case evidence.PreflightProblem:
-		fmt.Fprintln(w, e.Payload.(*evidence.ProblemData))
-	case evidence.FlowFinished:
-		ff := e.Payload.(*evidence.FlowFinishedData)
-		fmt.Fprintf(w, "%-7s %s (%dms)\n", ff.Verdict, e.Flow, *e.DurationMS)
-	}
-}
-
 // summarize prints the final result.
 func summarize(w io.Writer, root string, res *assay.RunResult) {
 	counts := map[assay.Verdict]int{}
@@ -322,8 +351,8 @@ func summarize(w io.Writer, root string, res *assay.RunResult) {
 			fmt.Fprintf(w, "%-7s %s\n", f.Verdict, f.ID)
 		}
 	}
-	if len(res.Flows) == 0 {
-		fmt.Fprintln(w, "0 flows ran")
+	if noFlowRan(res) {
+		fmt.Fprintln(w, zeroFlows)
 	}
 	dir := res.RunDir
 	if rel, err := filepath.Rel(root, dir); err == nil {
@@ -362,4 +391,40 @@ func exitCode(res *assay.RunResult) int {
 		}
 	}
 	return code
+}
+
+// zeroFlows is the notice for a run that judged nothing, which still
+// exits 0.
+const zeroFlows = "0 flows ran: every selected flow was skipped, or none was selected"
+
+// noFlowRan says a run that ended normally judged no flow at all.
+func noFlowRan(res *assay.RunResult) bool {
+	if res.Outcome != assay.OutcomeCompleted {
+		return false
+	}
+	for _, f := range res.Flows {
+		if f.Verdict != assay.VerdictSkipped {
+			return false
+		}
+	}
+	return true
+}
+
+// printJSON prints the run's summary as JSON on w, and the zero-flows
+// notice on notices.
+func printJSON(w io.Writer, res *assay.RunResult, notices io.Writer) error {
+	s, err := assay.Summarize(res)
+	if err != nil {
+		return err
+	}
+	if noFlowRan(res) {
+		fmt.Fprintln(notices, zeroFlows)
+	}
+	return writeJSON(w, s)
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
