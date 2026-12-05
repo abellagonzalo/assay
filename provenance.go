@@ -70,7 +70,7 @@ func gitState(dir string) *evidence.Git {
 	return &evidence.Git{Commit: commit, Dirty: status != ""}
 }
 
-// surfaceTypes gives the registered surface types, sorted by name.
+// surfaceTypeRecords gives types, the registered surface types, as run_started records them, sorted by name.
 func surfaceTypeRecords(types []*surface.Type) []evidence.SurfaceType {
 	out := make([]evidence.SurfaceType, 0, len(types))
 	for _, t := range types {

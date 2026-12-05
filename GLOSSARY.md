@@ -28,6 +28,10 @@ _Avoid_: Driver, adapter, target
 The kind of a surface (built-in terminal, HTTP or SQL, or one compiled into a custom binary) that defines its binding fields and the primitives it offers.
 _Avoid_: Driver, plugin, adapter, surface kind
 
+**Flow instance**:
+A surface type's state for one flow, such as a consumer that starts with the flow; the engine opens it when the flow starts and closes it after the flow's cleanups, whatever the verdict.
+_Avoid_: Session, per-flow connection
+
 **Primitive**:
 One operation a surface type offers to flows, such as an HTTP `get` or an SQL `execute`; each call of one is recorded as evidence.
 _Avoid_: Method, command, action
