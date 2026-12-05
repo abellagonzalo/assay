@@ -216,7 +216,7 @@ def verify(ctx):
     expect(1, "one").to_equal(1)
 `,
 	})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -126,7 +126,7 @@ environments:
 		"flows/other.star": "\"\"\"Uses other.\"\"\"\ndef verify(ctx, other):\n    pass\n",
 	})
 
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestCtxSecretOfAnUndeclaredSecretIsAStaticProblem(t *testing.T) {
 		"config.yaml":     namedSecretsConfig,
 		"flows/typo.star": secretFlow("api_tokn", "x"),
 	})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestCheckEnvWarnsAboutASecretTheEnvironmentDoesNotSet(t *testing.T) {
 		"config.yaml":     namedSecretsConfig,
 		"flows/only.star": secretFlow("staging_only", "x"),
 	})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

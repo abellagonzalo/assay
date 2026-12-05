@@ -57,7 +57,7 @@ def verify(ctx):
     ctx.step("Factorial")
     expect(fact(3), "fact").to_equal(6)
 `})
-		p, err := assay.Open(root)
+		p, err := openWithTypes(root)
 		if err != nil {
 			t.Fatal(err)
 		}

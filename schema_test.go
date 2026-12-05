@@ -131,7 +131,7 @@ func TestSecretTakesAStringLiteral(t *testing.T) {
 // checkEnv checks every flow of the project at root under env.
 func checkEnv(t *testing.T, root, env string) assay.Problems {
 	t.Helper()
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

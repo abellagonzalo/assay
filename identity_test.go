@@ -327,7 +327,7 @@ func TestRunIDCollisionRefusesAndWritesNothing(t *testing.T) {
 	first := run(t, root)
 	before := readEvents(t, first.RunDir)
 
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestRunIDCollisionRefusesAndWritesNothing(t *testing.T) {
 
 func TestMalformedRunIDIsRefused(t *testing.T) {
 	root := project(t, map[string]string{"config.yaml": minimalConfig})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestRunIDCollisionIsReportedBeforeEnvironmentProblems(t *testing.T) {
 		"config.yaml":        twoEnvConfig,
 		"runs/" + id + "/.k": "",
 	})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

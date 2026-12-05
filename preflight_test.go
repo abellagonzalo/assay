@@ -21,7 +21,7 @@ import (
 // returns the result, failing the test if Run returns an error.
 func runPreflight(t *testing.T, root string, opts assay.RunOptions) *assay.RunResult {
 	t.Helper()
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -183,7 +183,7 @@ func (p *probe) note(list *[]string, name string) {
 
 func newProbe(t *testing.T) *probe {
 	p := &probe{}
-	assay.AddSurfaceType(t, &surface.Type{
+	registerSurfaceType(t, &surface.Type{
 		Name:   "probe",
 		Config: probeConfig{},
 		Open: func(_ context.Context, b surface.Binding) (surface.Instance, error) {
@@ -246,7 +246,7 @@ func brokenTagProject(t *testing.T) string {
 
 func TestTagSelectionKeepsAFlowWhoseHeaderCannotBeRead(t *testing.T) {
 	root := brokenTagProject(t)
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestTagSelectionKeepsAFlowWhoseHeaderCannotBeRead(t *testing.T) {
 
 func TestSelectingByIDIgnoresAnUnrelatedBrokenFlow(t *testing.T) {
 	root := brokenTagProject(t)
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

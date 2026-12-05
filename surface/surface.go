@@ -50,6 +50,22 @@ type Instance interface {
 	io.Closer
 }
 
+// FlowInstance is a surface's state for one flow, such as a consumer that
+// starts at the flow's start so that it sees only what the flow causes.
+type FlowInstance interface {
+	io.Closer
+}
+
+// FlowOpener is implemented by an Instance that wants a FlowInstance per
+// flow. The engine calls OpenFlow when a flow that uses the surface starts,
+// before its setup, and closes the result after the flow's cleanups, whatever
+// the verdict. A flow whose FlowInstance cannot be opened ends in error, kind
+// environment, without running. Primitives reach it with Call.FlowInstance.
+// A derived surface shares its parent's FlowInstance.
+type FlowOpener interface {
+	OpenFlow(ctx context.Context, flowID string) (FlowInstance, error)
+}
+
 // Primitive is one operation a surface type offers flows, such as
 // terminal's run. The engine adds check=, timeout= and redact= to every
 // primitive; Params must not declare them.
@@ -143,6 +159,7 @@ type Value struct {
 type Call struct {
 	ctx       context.Context
 	instance  Instance
+	flow      FlowInstance
 	args      map[string]any
 	detail    map[string]any
 	redaction Redaction
@@ -161,6 +178,17 @@ type Redaction struct {
 func NewCall(ctx context.Context, instance Instance, args map[string]any, redaction Redaction) *Call {
 	return &Call{ctx: ctx, instance: instance, args: args, redaction: redaction}
 }
+
+// WithFlowInstance sets the call's FlowInstance. The engine does; surface
+// types only read it.
+func (c *Call) WithFlowInstance(f FlowInstance) *Call {
+	c.flow = f
+	return c
+}
+
+// FlowInstance is the flow's instance of the surface, if its Instance
+// implements FlowOpener, and nil otherwise.
+func (c *Call) FlowInstance() FlowInstance { return c.flow }
 
 // Redact registers a value found at run time, such as a token a call
 // received or will send, so that no evidence written after the call

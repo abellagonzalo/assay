@@ -18,6 +18,7 @@ import (
 	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
 	"github.com/abellagonzalo/assay/internal/redact"
+	"github.com/abellagonzalo/assay/surface"
 )
 
 // maxExecutionSteps bounds the Starlark work one flow may do. It is a backstop against
@@ -299,7 +300,15 @@ type Result struct {
 func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface, secrets map[string]string) Result {
 	st := &state{ctx: ctx, rec: rec, root: fl.root, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets, modules: map[string]starlark.StringDict{}}
 	var res Result
-	res.Verdict, res.Reason, res.Kind = fl.runPhases(st, surfaces)
+	surfaces, closeFlow, err := fl.openFlowInstances(st, surfaces)
+	if err != nil {
+		res.Verdict, res.Reason, res.Kind = evidence.VerdictError, err.Error(), evidence.KindEnvironment
+		if st.ctx.Err() != nil {
+			res.Reason = StopReason(st.ctx)
+		}
+	} else {
+		res.Verdict, res.Reason, res.Kind = fl.runPhases(st, surfaces)
+	}
 
 	// Cleanups run whatever ended the phases, even a timeout or an
 	// interrupt, so they get a context of their own, bounded by the grace
@@ -307,8 +316,45 @@ func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, sur
 	grace, cancel := context.WithTimeoutCause(context.WithoutCancel(ctx), CleanupGrace, &Timeout{Scope: ScopeCleanup, Limit: CleanupGrace})
 	defer cancel()
 	st.ctx = grace
-	res.Findings = fl.runCleanups(st)
+	cleanupFindings := fl.runCleanups(st)
+	closeFlow()
+	res.Findings = append(st.findings, cleanupFindings...)
 	return res
+}
+
+// openFlowInstances opens the flow's instance of each surface it uses
+// whose Instance wants one, and gives copies of the surfaces that hold
+// them, with a function that closes them in reverse order. A surface that
+// cannot open its instance ends the flow, and those already opened are
+// closed.
+func (fl *Flow) openFlowInstances(st *state, surfaces map[string]*Surface) (map[string]*Surface, func(), error) {
+	out := make(map[string]*Surface, len(surfaces))
+	var opened []surface.FlowInstance
+	closeAll := func() {
+		for i := len(opened) - 1; i >= 0; i-- {
+			_ = opened[i].Close()
+		}
+	}
+	for _, name := range fl.Surfaces {
+		s := surfaces[name]
+		if s == nil {
+			continue
+		}
+		copied := *s
+		out[name] = &copied
+		opener, ok := s.Instance.(surface.FlowOpener)
+		if !ok {
+			continue
+		}
+		fi, err := opener.OpenFlow(st.ctx, fl.ID)
+		if err != nil {
+			closeAll()
+			return nil, func() {}, fmt.Errorf("surface %q (%s) could not open its instance for the flow: %v", name, s.Type.Name, err)
+		}
+		copied.FlowInstance = fi
+		opened = append(opened, fi)
+	}
+	return out, closeAll, nil
 }
 
 // thread gives a Starlark thread for running the flow's code with st. The
@@ -452,6 +498,10 @@ type state struct {
 	cleanupSite syntax.Position
 	// polls are the polls whose callbacks are running, innermost last.
 	polls []*activePoll
+	// findings are those the flow's calls recorded; unclassifiedSeen are
+	// the primitives that already gave one.
+	findings         []evidence.FindingData
+	unclassifiedSeen map[string]bool
 }
 
 // activePoll is a poll whose callbacks are running: the seq of its

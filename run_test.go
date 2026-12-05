@@ -10,6 +10,7 @@ import (
 
 	"github.com/abellagonzalo/assay"
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/surface"
 )
 
 // project writes a test repo with an .assay/ directory holding the given
@@ -29,11 +30,27 @@ func project(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// extraTypes are the custom surface types the running test registered.
+var extraTypes []*surface.Type
+
+// registerSurfaceType makes ty known to the projects the test opens with
+// openProject, until it ends.
+func registerSurfaceType(t testing.TB, ty *surface.Type) {
+	t.Helper()
+	extraTypes = append(extraTypes, ty)
+	t.Cleanup(func() { extraTypes = nil })
+}
+
+// openWithTypes opens the project at root with the test's custom surface types.
+func openWithTypes(root string) (*assay.Project, error) {
+	return assay.Open(root, assay.WithSurfaceTypes(extraTypes...))
+}
+
 const minimalConfig = "version: 1\n"
 
 func run(t *testing.T, root string) *assay.RunResult {
 	t.Helper()
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

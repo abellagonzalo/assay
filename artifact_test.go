@@ -112,7 +112,7 @@ func TestAResultOverTheEngineBackstopIsAnErrorWithAHint(t *testing.T) {
 	huge := strings.Repeat("y", 33<<20)
 	for _, check := range []string{"True", "False"} {
 		t.Run("check="+check, func(t *testing.T) {
-			assay.AddSurfaceType(t, &surface.Type{
+			registerSurfaceType(t, &surface.Type{
 				Name:   "firehose",
 				Config: struct{}{},
 				Open:   func(context.Context, surface.Binding) (surface.Instance, error) { return nopInstance{}, nil },
@@ -179,7 +179,7 @@ func TestOutNeverOverwritesEvidence(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(out, "keep"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

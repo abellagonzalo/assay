@@ -15,6 +15,7 @@ import (
 
 	"github.com/abellagonzalo/assay/evidence"
 	"github.com/abellagonzalo/assay/internal/flow"
+	"github.com/abellagonzalo/assay/surface"
 )
 
 // modulePath is the assay module's path.
@@ -70,9 +71,9 @@ func gitState(dir string) *evidence.Git {
 }
 
 // surfaceTypes gives the registered surface types, sorted by name.
-func surfaceTypes() []evidence.SurfaceType {
-	out := make([]evidence.SurfaceType, 0, len(builtinTypes))
-	for _, t := range builtinTypes {
+func surfaceTypeRecords(types []*surface.Type) []evidence.SurfaceType {
+	out := make([]evidence.SurfaceType, 0, len(types))
+	for _, t := range types {
 		out = append(out, evidence.SurfaceType{Name: t.Name, Version: t.Version})
 	}
 	slices.SortFunc(out, func(a, b evidence.SurfaceType) int { return strings.Compare(a.Name, b.Name) })

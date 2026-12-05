@@ -75,6 +75,51 @@ const EnvVar = "ASSAY_ENV"
 // builtinTypes are the surface types every project has.
 var builtinTypes = []*surface.Type{&terminal.Type, &http.Type, &sql.Type}
 
+// Option customises the engine a project, a reference or a report is made
+// with. There is no global registry: a custom binary passes its options to
+// each call, or to cli.Main, which does.
+type Option func(*options)
+
+type options struct{ custom []*surface.Type }
+
+// WithSurfaceTypes adds surface types to the built-in ones, so that a team
+// can compile its own binary with, say, a message bus. A custom type
+// behaves exactly like a built-in: config, pre-flight, the static check,
+// the Catalog, the reference and the evidence treat them alike. A name
+// that is empty, that a built-in or another type already has, or a type
+// without Config or Open, is rejected: by Open, Reference and the like.
+func WithSurfaceTypes(types ...*surface.Type) Option {
+	return func(o *options) { o.custom = append(o.custom, types...) }
+}
+
+// surfaceTypesOf gives the built-in types and the custom ones the options
+// add, or why the custom ones cannot be registered.
+func surfaceTypesOf(opts []Option) ([]*surface.Type, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	out := slices.Clone(builtinTypes)
+	for _, t := range o.custom {
+		switch {
+		case t == nil:
+			return nil, errors.New("assay: cannot register a nil surface type")
+		case t.Name == "":
+			return nil, errors.New("assay: cannot register a surface type without a name")
+		case t.Config == nil || t.Open == nil:
+			return nil, fmt.Errorf("assay: surface type %q needs a Config and an Open", t.Name)
+		}
+		if i := slices.IndexFunc(out, func(x *surface.Type) bool { return x.Name == t.Name }); i >= 0 {
+			if i < len(builtinTypes) {
+				return nil, fmt.Errorf("assay: surface type %q is built in and cannot be registered again", t.Name)
+			}
+			return nil, fmt.Errorf("assay: surface type %q is registered twice", t.Name)
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 // ErrNoProject is returned by Open when no .assay/ directory is found.
 var ErrNoProject = errors.New("no " + DirName + " directory found")
 
@@ -117,20 +162,28 @@ type Project struct {
 	// file could not be read as a config at all, and cfg is empty.
 	cfgProblems Problems
 	cfgBroken   bool
+	// types are the surface types the project knows: built in, then custom.
+	types []*surface.Type
 }
 
 // Open finds the .assay/ directory in dir or its nearest ancestor that has
 // one, as git does, and loads its config. A config with problems still
 // opens: Check and the pre-flight of every Run report them.
-func Open(dir string) (*Project, error) {
+//
+// Options register custom surface types; see WithSurfaceTypes.
+func Open(dir string, opts ...Option) (*Project, error) {
+	types, err := surfaceTypesOf(opts)
+	if err != nil {
+		return nil, err
+	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	for d := abs; ; d = filepath.Dir(d) {
 		if info, err := os.Stat(filepath.Join(d, DirName)); err == nil && info.IsDir() {
-			cfg, problems := config.Load(filepath.Join(d, DirName), builtinTypes)
-			p := &Project{root: d, dir: filepath.Join(d, DirName), cfg: cfg, cfgProblems: problems}
+			cfg, problems := config.Load(filepath.Join(d, DirName), types)
+			p := &Project{root: d, dir: filepath.Join(d, DirName), cfg: cfg, cfgProblems: problems, types: types}
 			if cfg == nil {
 				p.cfg, p.cfgBroken = &config.Config{}, true
 			}
@@ -417,7 +470,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		Schema: evidence.SchemaVersion, EngineVersion: engineVersion(), Git: gitState,
 		RunID: runID, Env: env, RerunOf: rerunOf, Seed: runID, Args: opts.Args, Flows: ids,
 		ConfigFiles: p.cfg.Files, Config: p.cfg.Effective,
-		SurfaceTypes: surfaceTypes(), Sources: p.sources(ids),
+		SurfaceTypes: surfaceTypeRecords(p.types), Sources: p.sources(ids),
 	})
 
 	pf := p.preflight(ctx, rec, env, envProblem, ids, all)
@@ -497,7 +550,7 @@ func (p *Project) finish(rec *record.Recorder, runStart time.Time, res *RunResul
 	// Each report is written whether or not another could be.
 	var errs []error
 	for _, f := range formats {
-		if err := Render(res.RunDir, f); err != nil {
+		if err := p.render(res.RunDir, f); err != nil {
 			errs = append(errs, fmt.Errorf("writing %s: %w", f.File(), err))
 		}
 	}

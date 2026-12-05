@@ -284,7 +284,7 @@ def verify(ctx):
     ctx.step("Wait")
     poll(lambda: 1, until = lambda n: False, timeout = "2h", interval = "1h")
 `})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

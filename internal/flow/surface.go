@@ -26,6 +26,9 @@ type Surface struct {
 	Type     *surface.Type
 	Config   any
 	Instance surface.Instance
+	// FlowInstance is the surface's state for the running flow, when its
+	// Instance is a surface.FlowOpener; Flow.Run sets it.
+	FlowInstance surface.FlowInstance
 	// Timeout is the binding's call timeout, or defaults.timeouts.call, or
 	// 0 for DefaultCallTimeout.
 	Timeout time.Duration
@@ -155,7 +158,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	c := surface.NewCall(ctx, v.s.Instance, goArgs, surface.Redaction{
 		Register:  func(value string) { redactor.Add(name, value) },
 		Sensitive: callRedactor.Sensitive,
-	})
+	}).WithFlowInstance(v.s.FlowInstance)
 	result, err := p.Func(c)
 	var derived *Surface
 	if err == nil && p.Derives {
@@ -200,7 +203,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 		finished.Error = err.Error()
 	}
 	registerUnder(finished)
-	st.rec.FinishWith(callRedactor, evidence.CallFinished, start, finished)
+	finishedSeq := st.rec.FinishWith(callRedactor, evidence.CallFinished, start, finished)
 
 	switch {
 	case derived != nil:
@@ -212,7 +215,30 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	case stopped:
 		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, StopReason(st.ctx))}
 	}
+	if !errors.As(err, &serr) {
+		st.unclassified(v.s.Type.Name, name, finishedSeq, err, callRedactor)
+	}
 	return classifyCall(where, name, err, check, callRedactor)
+}
+
+// unclassified records, once per primitive and flow, a finding for a surface
+// type whose primitive returned an error that is none of surface's classes.
+// The engine treats it as a transport failure, but the surface type should
+// classify its errors, so a human is told which one to fix. seq is the
+// call_finished event that holds the error.
+func (st *state) unclassified(typeName, primitive string, seq int64, err error, redactor *redact.Redactor) {
+	key := typeName + "/" + primitive
+	if st.unclassifiedSeen[key] {
+		return
+	}
+	if st.unclassifiedSeen == nil {
+		st.unclassifiedSeen = map[string]bool{}
+	}
+	st.unclassifiedSeen[key] = true
+	msg := fmt.Sprintf("surface type %s: %s returned an unclassified error, treated as a transport failure (call e%d): %v; the surface type should return surface.Protocol, Transport, AuthorError or CapExceeded", typeName, primitive, seq, err)
+	f := evidence.FindingData{Message: st.rec.Redactor.String(redactor.Keys(msg))}
+	st.rec.Emit(evidence.Finding, &f)
+	st.findings = append(st.findings, f)
 }
 
 // redactKeys gives the keys of a call's redact=, which must be a list of

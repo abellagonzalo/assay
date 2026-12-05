@@ -23,7 +23,7 @@ environments:
 
 func runWith(t *testing.T, root string, opts assay.RunOptions) *assay.RunResult {
 	t.Helper()
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

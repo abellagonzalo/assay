@@ -39,10 +39,14 @@ var formats = []Format{FormatMarkdown, FormatJUnit}
 // a run's evidence.
 var renderers = map[Format]struct {
 	file   string
-	render func(*evidence.Run) []byte
+	render func(run *evidence.Run, types []*surface.Type) []byte
 }{
-	FormatMarkdown: {ReportFile, func(run *evidence.Run) []byte { return report.Markdown(run, summarize) }},
-	FormatJUnit:    {JUnitFile, report.JUnit},
+	FormatMarkdown: {ReportFile, func(run *evidence.Run, types []*surface.Type) []byte {
+		return report.Markdown(run, func(typ, primitive string, args map[string]any, result any) string {
+			return summarize(types, typ, primitive, args, result)
+		})
+	}},
+	FormatJUnit: {JUnitFile, func(run *evidence.Run, _ []*surface.Type) []byte { return report.JUnit(run) }},
 }
 
 // File gives the name of the file format renders inside a run directory,
@@ -62,7 +66,21 @@ var ErrUnknownRun = fmt.Errorf("%w: no such run", ErrUsage)
 // there. A report shows nothing the evidence does not hold, so
 // rendering the same evidence, in any directory, always gives the same
 // file.
-func Render(runDir string, format Format) error {
+//
+// Options register the custom surface types the run used, so that a
+// report gives their calls' one-line summaries.
+func Render(runDir string, format Format, opts ...Option) error {
+	types, err := surfaceTypesOf(opts)
+	if err != nil {
+		return err
+	}
+	return render(types, runDir, format)
+}
+
+// render is Render for the registered types.
+func (p *Project) render(runDir string, format Format) error { return render(p.types, runDir, format) }
+
+func render(types []*surface.Type, runDir string, format Format) error {
 	r, ok := renderers[format]
 	if !ok {
 		return fmt.Errorf("%w %q; formats are %s, %s", ErrUnknownFormat, format, FormatMarkdown, FormatJUnit)
@@ -71,17 +89,17 @@ func Render(runDir string, format Format) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(runDir, r.file), r.render(run), 0o644)
+	return os.WriteFile(filepath.Join(runDir, r.file), r.render(run, types), 0o644)
 }
 
 // summarize gives a call's one-line form from its surface type's
 // Summary, for the surface types this binary registers.
-func summarize(typ, primitive string, args map[string]any, result any) string {
-	i := slices.IndexFunc(builtinTypes, func(t *surface.Type) bool { return t.Name == typ })
+func summarize(types []*surface.Type, typ, primitive string, args map[string]any, result any) string {
+	i := slices.IndexFunc(types, func(t *surface.Type) bool { return t.Name == typ })
 	if i < 0 {
 		return ""
 	}
-	t := builtinTypes[i]
+	t := types[i]
 	j := slices.IndexFunc(t.Primitives, func(p surface.Primitive) bool { return p.Name == primitive })
 	if j < 0 || t.Primitives[j].Summary == nil {
 		return ""

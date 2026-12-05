@@ -82,9 +82,19 @@ var referenceTypeNotes = map[string]string{"terminal": "terminal", "http": "http
 // ReferenceSections names the sections of the engine reference, in the
 // order Reference prints them: the author contract, the DSL, one section
 // per registered surface type, the problem codes and the examples.
-func ReferenceSections() []string {
+//
+// Options register custom surface types, which get a section each.
+func ReferenceSections(opts ...Option) []string {
+	types, err := surfaceTypesOf(opts)
+	if err != nil {
+		types = builtinTypes
+	}
+	return referenceSections(types)
+}
+
+func referenceSections(types []*surface.Type) []string {
 	out := []string{"contract", "dsl"}
-	for _, t := range builtinTypes {
+	for _, t := range types {
 		out = append(out, t.Name)
 	}
 	return append(out, "problems", "examples")
@@ -95,34 +105,38 @@ func ReferenceSections() []string {
 // matches this binary. An empty section gives every section; otherwise
 // section is one of ReferenceSections. An unknown section is a usage
 // error.
-func Reference(section string) ([]byte, error) {
+func Reference(section string, opts ...Option) ([]byte, error) {
+	types, err := surfaceTypesOf(opts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUsage, err)
+	}
 	var b bytes.Buffer
 	if section == "" {
 		b.WriteString("# assay engine reference\n")
 	}
 	found := section == ""
-	for _, name := range ReferenceSections() {
+	for _, name := range referenceSections(types) {
 		if section != "" && section != name {
 			continue
 		}
 		found = true
 		b.WriteString("\n")
-		b.WriteString(referenceSection(name))
+		b.WriteString(referenceSection(types, name))
 	}
 	if !found {
-		return nil, fmt.Errorf("%w: unknown reference section %q; the sections are %s", ErrUsage, section, strings.Join(ReferenceSections(), ", "))
+		return nil, fmt.Errorf("%w: unknown reference section %q; the sections are %s", ErrUsage, section, strings.Join(referenceSections(types), ", "))
 	}
 	return bytes.TrimLeft(b.Bytes(), "\n"), nil
 }
 
-func referenceSection(name string) string {
+func referenceSection(types []*surface.Type, name string) string {
 	switch name {
 	case "contract", "dsl", "examples":
 		return referenceProse(name)
 	case "problems":
 		return referenceProblems()
 	}
-	for _, t := range builtinTypes {
+	for _, t := range types {
 		if t.Name == name {
 			return referenceSurfaceType(t)
 		}

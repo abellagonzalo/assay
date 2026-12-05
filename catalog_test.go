@@ -59,7 +59,7 @@ def _private(ctx):
 
 func openProject(t *testing.T, root string) *assay.Project {
 	t.Helper()
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

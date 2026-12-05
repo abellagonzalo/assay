@@ -13,7 +13,7 @@ import (
 func loadError(t *testing.T, src string) error {
 	t.Helper()
 	root := project(t, map[string]string{"config.yaml": minimalConfig, "flows/f.star": src})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

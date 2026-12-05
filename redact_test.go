@@ -792,7 +792,7 @@ def verify(ctx, shell):
 }
 
 func TestACustomSurfaceTypeTakesRedactKeysAndSeesThemAsSensitive(t *testing.T) {
-	assay.AddSurfaceType(t, &surface.Type{
+	registerSurfaceType(t, &surface.Type{
 		Name:   "vault",
 		Config: struct{}{},
 		Open:   func(context.Context, surface.Binding) (surface.Instance, error) { return nopInstance{}, nil },
@@ -870,7 +870,7 @@ def verify(ctx, api):
 }
 
 func TestRedactKeysRegisterAValueTheCallSends(t *testing.T) {
-	assay.AddSurfaceType(t, &surface.Type{
+	registerSurfaceType(t, &surface.Type{
 		Name:   "vault",
 		Config: struct{}{},
 		Open:   func(context.Context, surface.Binding) (surface.Instance, error) { return nopInstance{}, nil },

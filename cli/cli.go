@@ -98,11 +98,13 @@ cleanups and skips the rest; a second SIGINT kills assay at once.
 `
 
 // Main runs the assay command line with os.Args and exits the process.
-func Main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+// Options customise the engine, e.g. assay.WithSurfaceTypes, so that a
+// team's own binary is a main of a few lines.
+func Main(opts ...assay.Option) {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, opts...))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer, opts ...assay.Option) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return ExitUsage
@@ -122,17 +124,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		return versionCmd(args[1:], stdout, stderr)
 	case "run":
-		return runCmd(args[1:], stdout, stderr)
+		return runCmd(args[1:], stdout, stderr, opts)
 	case "check":
-		return checkCmd(args[1:], stdout, stderr)
+		return checkCmd(args[1:], stdout, stderr, opts)
 	case "catalog":
-		return catalogCmd(args[1:], stdout, stderr)
+		return catalogCmd(args[1:], stdout, stderr, opts)
 	case "reference":
-		return referenceCmd(args[1:], stdout, stderr)
+		return referenceCmd(args[1:], stdout, stderr, opts)
 	case "report":
-		return reportCmd(args[1:], stdout, stderr)
+		return reportCmd(args[1:], stdout, stderr, opts)
 	case "show":
-		return showCmd(args[1:], stdout, stderr)
+		return showCmd(args[1:], stdout, stderr, opts)
 	case "-h", "-help", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return ExitOK
@@ -141,7 +143,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return ExitUsage
 }
 
-func runCmd(args []string, stdout, stderr io.Writer) int {
+func runCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) int {
 	fs := flag.NewFlagSet("assay run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	env := fs.String("env", "", "the environment to run against (default: $ASSAY_ENV, then defaults.environment)")
@@ -175,7 +177,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitPreflight
 	}
-	p, err := assay.Open(cwd)
+	p, err := assay.Open(cwd, opts...)
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitPreflight
@@ -248,7 +250,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	return exitCode(res)
 }
 
-func checkCmd(args []string, stdout, stderr io.Writer) int {
+func checkCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) int {
 	fs := flag.NewFlagSet("assay check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	env := fs.String("env", "", "also check against this environment's config, still resolving no ${…} and connecting to nothing; no fallback to $ASSAY_ENV or defaults.environment")
@@ -268,7 +270,7 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitFail
 	}
-	p, err := assay.Open(cwd)
+	p, err := assay.Open(cwd, opts...)
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitFail
@@ -324,7 +326,7 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-func reportCmd(args []string, stdout, stderr io.Writer) int {
+func reportCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) int {
 	fs := flag.NewFlagSet("assay report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	format := fs.String("format", string(assay.FormatMarkdown), "the report to render: markdown or junit")
@@ -342,9 +344,9 @@ func reportCmd(args []string, stdout, stderr io.Writer) int {
 		return ExitUsage
 	}
 	ref := fs.Arg(0)
-	dir, err := findRun(ref)
+	dir, err := findRun(ref, opts)
 	if err == nil {
-		err = assay.Render(dir, assay.Format(*format))
+		err = assay.Render(dir, assay.Format(*format), opts...)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
@@ -360,7 +362,7 @@ func reportCmd(args []string, stdout, stderr io.Writer) int {
 // findRun gives the run directory ref names. The path of a run directory
 // needs no project around it, so that a copied run can be rendered
 // anywhere.
-func findRun(ref string) (string, error) {
+func findRun(ref string, opts []assay.Option) (string, error) {
 	if ref != "" {
 		if _, err := os.Stat(filepath.Join(ref, evidence.EventsFile)); err == nil {
 			return filepath.Abs(ref)
@@ -370,7 +372,7 @@ func findRun(ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p, err := assay.Open(cwd)
+	p, err := assay.Open(cwd, opts...)
 	if errors.Is(err, assay.ErrNoProject) && ref != "" {
 		return "", fmt.Errorf("%w %q: it is not a run directory, and %v", assay.ErrUnknownRun, ref, err)
 	}
@@ -496,7 +498,7 @@ func writeJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-func catalogCmd(args []string, stdout, stderr io.Writer) int {
+func catalogCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) int {
 	fs := flag.NewFlagSet("assay catalog", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	check := fs.Bool("check", false, "write nothing; exit 1 if .assay/CATALOG.md is missing or stale")
@@ -519,7 +521,7 @@ func catalogCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitFail
 	}
-	p, err := assay.Open(cwd)
+	p, err := assay.Open(cwd, opts...)
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitFail
@@ -546,11 +548,11 @@ func catalogCmd(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-func referenceCmd(args []string, stdout, stderr io.Writer) int {
+func referenceCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) int {
 	fs := flag.NewFlagSet("assay reference", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage: assay reference [<section>]\n\nsections: %s\n", strings.Join(assay.ReferenceSections(), ", "))
+		fmt.Fprintf(stderr, "usage: assay reference [<section>]\n\nsections: %s\n", strings.Join(assay.ReferenceSections(opts...), ", "))
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -562,7 +564,7 @@ func referenceCmd(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return ExitUsage
 	}
-	out, err := assay.Reference(fs.Arg(0))
+	out, err := assay.Reference(fs.Arg(0), opts...)
 	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitUsage

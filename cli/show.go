@@ -18,7 +18,7 @@ import (
 	"github.com/abellagonzalo/assay/evidence"
 )
 
-func showCmd(args []string, stdout, stderr io.Writer) int {
+func showCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) int {
 	fs := flag.NewFlagSet("assay show", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	runRef := fs.String("run", "", "the run to read: a run id or a run directory (default: the newest run)")
@@ -51,7 +51,7 @@ func showCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitUsage
 	}
-	dir, err := findRun(*runRef)
+	dir, err := findRun(*runRef, opts)
 	if err != nil {
 		return showFail(stderr, err)
 	}

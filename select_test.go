@@ -31,7 +31,7 @@ func selectionProject(t *testing.T) *assay.Project {
 		"flows/checkout/eu/vat.star": tagged(`flow(tags = ["eu"])`),
 		"flows/profile/country.star": tagged(""),
 	})
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}

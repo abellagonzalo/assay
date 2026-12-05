@@ -17,7 +17,7 @@ import (
 // check opens the project at root and checks every flow.
 func check(t *testing.T, root string) assay.Problems {
 	t.Helper()
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestFlowcodeCollisionNamesBothFlows(t *testing.T) {
 
 	// Checking only a flow outside the collision reports nothing; running
 	// a colliding flow is refused.
-	p, err := assay.Open(root)
+	p, err := openWithTypes(root)
 	if err != nil {
 		t.Fatal(err)
 	}
