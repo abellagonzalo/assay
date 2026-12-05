@@ -56,6 +56,11 @@ commands:
                   from a run's evidence; <run> is a run id under
                   .assay/runs/ or the path of a run directory (default: the
                   newest run)
+  show [--run <run>] [--json] <e42>
+                  print one event of a run's evidence; for a call, both its
+                  call_started and call_finished, with text artifacts inlined.
+                  --json prints the raw events. <run> is a run id or the path
+                  of a run directory (default: the newest run)
 
 --rerun-failed starts a new run, with its own identity, of the flows that
 failed or errored in <run> (a run id or run directory; default: the newest
@@ -90,6 +95,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return checkCmd(args[1:], stdout, stderr)
 	case "report":
 		return reportCmd(args[1:], stdout, stderr)
+	case "show":
+		return showCmd(args[1:], stdout, stderr)
 	case "-h", "-help", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return ExitOK
