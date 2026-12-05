@@ -123,9 +123,10 @@ type Event struct {
 // binary was built with. Git is the commit the repo was at, if it is a git
 // repo. Seed is what every flow's ctx.random seed derives from, with the
 // flow's id: the run id, so that a replay makes the same choices. Args are
-// the command-line arguments the run was started with. ConfigFiles are
-// the config files that contributed to the run, relative to the repo
-// root, and Config is the effective config they make once merged; both
+// the command-line arguments the run was started with. RerunOf is the id
+// of the earlier run this one reruns the failed flows of, if it is a
+// rerun. ConfigFiles are the config files that contributed to the run,
+// relative to the repo root, and Config is the effective config they make once merged; both
 // are empty when the config could not be read at all. SurfaceTypes are
 // the surface types the binary registers, and Sources each file the run
 // loads (for now, its flows) with its sha256.
@@ -135,6 +136,7 @@ type RunStartedData struct {
 	Git           *Git           `json:"git,omitempty"`
 	RunID         string         `json:"run_id"`
 	Env           string         `json:"env,omitempty"`
+	RerunOf       string         `json:"rerun_of,omitempty"`
 	Seed          string         `json:"seed"`
 	Args          []string       `json:"args,omitempty"`
 	Flows         []string       `json:"flows"`

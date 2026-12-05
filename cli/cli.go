@@ -41,6 +41,7 @@ commands:
                   --json prints the problems as JSON
   run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>]
       [--flow-timeout <d>] [--out <dir>] [--json] [-v] [--debug] [selector...]
+  run [--env <env>] --rerun-failed [<run>]
                   run flows against an environment (default: $ASSAY_ENV, then
                   defaults.environment) and record their evidence in
                   .assay/runs/<run_id>, or in --out, which must not exist or
@@ -55,6 +56,12 @@ commands:
                   from a run's evidence; <run> is a run id under
                   .assay/runs/ or the path of a run directory (default: the
                   newest run)
+
+--rerun-failed starts a new run, with its own identity, of the flows that
+failed or errored in <run> (a run id or run directory; default: the newest
+run), in that run's environment unless --env says otherwise. The new run
+records rerun_of; the earlier run is never changed. It takes no selectors
+or --tag.
 
 selectors pick flows by id (checkout/pay), by path (.assay/flows/checkout/),
 or by glob over ids (checkout/*, **); none picks every flow. --tag, repeatable,
@@ -103,9 +110,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "record the run in this directory, which must not exist or be empty (default: .assay/runs/<run_id>)")
 	asJSON := fs.Bool("json", false, "print the final result on stdout as JSON")
 	verbose := fs.Bool("v", false, "also show each step and call on the live console")
+	rerunFailed := fs.Bool("rerun-failed", false, "rerun the flows that failed or errored in an earlier run, given as its run id or run directory (default: the newest), as a new linked run in its environment")
 	debug := fs.Bool("debug", false, "also print engine diagnostics on stderr; they are never evidence")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [--out <dir>] [--json] [-v] [--debug] [selector...]\n")
+		fmt.Fprint(stderr, "usage: assay run [--env <env>] [--run-id <id>] [--tag <tag>]... [--timeout <d>] [--flow-timeout <d>] [--out <dir>] [--json] [-v] [--debug] [selector...]\n       assay run [--env <env>] --rerun-failed [<run>]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -129,15 +137,30 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitPreflight
 	}
-	// Problems that keep a flow's header from being read are reported by
-	// the run's pre-flight.
-	flows, _, err := p.Select(fs.Args(), tags)
-	if err != nil {
-		fmt.Fprintf(stderr, "assay: %v\n", err)
-		if errors.Is(err, assay.ErrUsage) {
+	var flows []string
+	rerunOf := ""
+	if *rerunFailed {
+		if len(tags) > 0 || fs.NArg() > 1 {
+			fmt.Fprintln(stderr, "assay run: --rerun-failed takes the flows of an earlier run, so it cannot be combined with selectors or --tag; it takes at most one argument, the run to rerun")
 			return ExitUsage
 		}
-		return ExitPreflight
+		if rerunOf, err = p.FindRun(fs.Arg(0)); err != nil {
+			fmt.Fprintf(stderr, "assay: %v\n", err)
+			if fs.NArg() == 1 {
+				fmt.Fprintln(stderr, "assay run: with --rerun-failed, an argument is the run to rerun, not a selector")
+			}
+			return ExitUsage
+		}
+	} else {
+		// Problems that keep a flow's header from being read are
+		// reported by the run's pre-flight.
+		if flows, _, err = p.Select(fs.Args(), tags); err != nil {
+			fmt.Fprintf(stderr, "assay: %v\n", err)
+			if errors.Is(err, assay.ErrUsage) {
+				return ExitUsage
+			}
+			return ExitPreflight
+		}
 	}
 	if *debug {
 		debugf(stderr, "project root %s", p.Root())
@@ -149,6 +172,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	res, err := p.Run(ctx, assay.RunOptions{
 		Env:         *env,
 		Flows:       flows,
+		RerunOf:     rerunOf,
 		RunID:       *runID,
 		Timeout:     *timeout,
 		FlowTimeout: *flowTimeout,

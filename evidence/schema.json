@@ -663,6 +663,11 @@
             "type": "string",
             "description": "The environment the run ran against."
           },
+          "rerun_of": {
+            "type": "string",
+            "pattern": "^\\d{8}-\\d{6}-[0-9a-z]{4}$",
+            "description": "The id of the earlier run this run reruns the failed flows of; absent unless it is a rerun."
+          },
           "seed": {
             "type": "string",
             "description": "What every flow's ctx.random seed derives from, with the flow's id."

@@ -293,6 +293,14 @@ type RunOptions struct {
 	// evidence. A run directory refers to nothing outside itself, so it
 	// can be moved or uploaded whole.
 	Out string
+	// RerunOf, if set, makes the run a rerun: a new run, with its own
+	// identity, of the flows that ended fail or error in the earlier run
+	// it names, by run id under .assay/runs/ or by the path of its run
+	// directory. When Env is empty, the run uses that run's environment. The earlier run
+	// is only read, so its verdicts never change. It cannot be combined
+	// with Flows, and an earlier run without a failed flow is a usage
+	// error.
+	RerunOf string
 }
 
 // DefaultFlowTimeout bounds a flow when neither its header,
@@ -302,6 +310,9 @@ const DefaultFlowTimeout = 10 * time.Minute
 // RunResult is what a run produced.
 type RunResult struct {
 	RunID string
+	// RerunOf is the id of the earlier run this run reran the failed
+	// flows of, if it is a rerun.
+	RerunOf string
 	// Env is the environment the run ran against.
 	Env     string
 	Outcome Outcome
@@ -352,6 +363,7 @@ type Finding struct {
 // exist, or an invalid or already recorded opts.RunID. When writing the
 // evidence or a report fails, it returns the error with the result.
 func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
+	var err error
 	out := ""
 	if opts.Out != "" {
 		abs, err := filepath.Abs(opts.Out)
@@ -368,7 +380,17 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 			return nil, err
 		}
 	}
-	ids, all, err := p.resolve(opts.Flows)
+	selected, rerunOf := opts.Flows, ""
+	if opts.RerunOf != "" {
+		var earlierEnv string
+		if rerunOf, earlierEnv, selected, err = p.failedFlows(opts); err != nil {
+			return nil, err
+		}
+		if opts.Env == "" {
+			opts.Env = earlierEnv
+		}
+	}
+	ids, all, err := p.resolve(selected)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +415,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	env, envProblem := p.environment(opts.Env)
 	rec.Emit(evidence.RunStarted, &evidence.RunStartedData{
 		Schema: evidence.SchemaVersion, EngineVersion: engineVersion(), Git: gitState,
-		RunID: runID, Env: env, Seed: runID, Args: opts.Args, Flows: ids,
+		RunID: runID, Env: env, RerunOf: rerunOf, Seed: runID, Args: opts.Args, Flows: ids,
 		ConfigFiles: p.cfg.Files, Config: p.cfg.Effective,
 		SurfaceTypes: surfaceTypes(), Sources: p.sources(ids),
 	})
@@ -407,7 +429,7 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		rec.Emit(evidence.PreflightProblem, &pr)
 	}
 
-	res := &RunResult{RunID: runID, Env: env, Outcome: OutcomeCompleted, RunDir: runDir, Problems: pf.problems}
+	res := &RunResult{RunID: runID, RerunOf: rerunOf, Env: env, Outcome: OutcomeCompleted, RunDir: runDir, Problems: pf.problems}
 	if pf.problems.Blocking() {
 		res.Outcome = OutcomePreflightFailed
 		for _, id := range ids {

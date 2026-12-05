@@ -10,7 +10,10 @@ import (
 type Summary struct {
 	RunID string `json:"run_id"`
 	// RunDir is the absolute path of the run directory.
-	RunDir  string  `json:"run_dir"`
+	RunDir string `json:"run_dir"`
+	// RerunOf is the id of the earlier run this one reran the failed
+	// flows of; absent unless it is a rerun.
+	RerunOf string  `json:"rerun_of,omitempty"`
 	Env     string  `json:"env,omitempty"`
 	Outcome Outcome `json:"outcome"`
 	Reason  string  `json:"reason,omitempty"`
@@ -77,7 +80,7 @@ type FindingSummary struct {
 // directory for what a failed flow needs.
 func Summarize(res *RunResult) (*Summary, error) {
 	s := &Summary{
-		RunID: res.RunID, RunDir: res.RunDir, Env: res.Env, Outcome: res.Outcome, Reason: res.Reason,
+		RunID: res.RunID, RunDir: res.RunDir, RerunOf: res.RerunOf, Env: res.Env, Outcome: res.Outcome, Reason: res.Reason,
 		Flows: []FlowSummary{}, Findings: []FindingSummary{}, Problems: append([]Problem{}, res.Problems...),
 	}
 	var run *evidence.Run
