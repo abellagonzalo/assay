@@ -45,8 +45,8 @@ How one environment reaches one surface: the concrete endpoint, credentials and 
 _Avoid_: Connection, target, endpoint config
 
 **Tunnel**:
-A Kubernetes port-forward the engine opens in pre-flight, when a binding sets `via`, so that the binding reaches an in-cluster service; its local address takes the place of `{endpoint}` in the binding's endpoint field, and it closes when the run ends.
-_Avoid_: Port-forward session, proxy
+A local listener the engine opens in pre-flight, when a binding sets `via`, so that the binding reaches a service it cannot reach directly: a Kubernetes port-forward (`k8s-port-forward`) to an in-cluster service, or a Teleport database tunnel (`teleport-db`) to a database behind Teleport. Its local address takes the place of `{endpoint}` in the binding's endpoint field, and it closes when the run ends. A tunnel that stops other than by being closed is dropped, and is not reopened.
+_Avoid_: Port-forward session, proxy, connection
 
 **Secret**:
 A named sensitive value, such as a password or token, that the engine resolves at run time from outside the repo and keeps out of all evidence.
