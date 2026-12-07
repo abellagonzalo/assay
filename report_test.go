@@ -78,14 +78,19 @@ func TestMarkdownReportMatchesItsGoldenFile(t *testing.T) {
 	}
 }
 
-func TestReportPutsFindingsBeforeTheSummary(t *testing.T) {
+func TestReportLeadsWithTheVerdictThenTheListsThenTheFindings(t *testing.T) {
 	got := renderFixture(t, "completed")
-	findings, summary := strings.Index(got, "## Findings"), strings.Index(got, "## Summary")
-	if findings < 0 || summary < 0 || findings > summary {
-		t.Fatalf("want ## Findings before ## Summary, got them at %d and %d:\n%s", findings, summary, got)
+	last := -1
+	for _, h := range []string{"# ❌ 1 failed", "## Failed", "## Errors", "## Skipped", "## Findings", "## <a id=\"flow-"} {
+		i := strings.Index(got, h)
+		if i <= last {
+			t.Fatalf("want %q after the sections before it, got it at %d:\n%s", h, i, got)
+		}
+		last = i
 	}
-	if !strings.Contains(got[findings:summary], "ord-20261204-164137-krfr-94468f-1") {
-		t.Errorf("findings section does not list the leftover:\n%s", got[findings:summary])
+	findings := got[strings.Index(got, "## Findings"):strings.Index(got, "## <a id=\"flow-")]
+	if !strings.Contains(findings, "ord-20261204-164137-krfr-94468f-1") {
+		t.Errorf("findings section does not list the leftover:\n%s", findings)
 	}
 }
 
@@ -119,7 +124,7 @@ func TestEveryCallAndExpectationCarriesItsAnchor(t *testing.T) {
 
 func TestPreflightFailureReportListsTheProblemsAndSkipsEveryFlow(t *testing.T) {
 	got := renderFixture(t, "preflight_failed")
-	for _, want := range []string{"no_environment", "missing_docstring", "short_secret", "x", "y/z", "preflight"} {
+	for _, want := range []string{"no_environment", "missing_docstring", "short_secret", "All 2 flows skipped: pre-flight failed"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report does not mention %q:\n%s", want, got)
 		}

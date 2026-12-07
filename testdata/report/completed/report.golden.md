@@ -1,54 +1,50 @@
-# assay run 20261204-164137-krfr
+# ❌ 1 failed · ⚠️ 1 error · ⏭️ 1 skipped · ✅ 1 passed
 
-- **Environment:** local
-- **Outcome:** completed
-- **Engine:** v0.4.0
-- **Commit:** `8489a7e2c1f0b9d3a4e5f60718293a4b5c6d7e8f` (with uncommitted changes)
-- **Started:** 2026-12-04 16:41:37Z
-- **Duration:** 1.3s
+local · 1.3s · 2026-12-04 16:41:37Z · run 20261204-164137-krfr · assay v0.4.0
+
+Flows from: `8489a7e2c1f0b9d3a4e5f60718293a4b5c6d7e8f` (local checkout, uncommitted changes)
+
+Payloads are trimmed here; the full data is in `events.jsonl`.
+
+## Failed
+
+- [a/fail](#flow-a/fail): list — expected to contain "c", got ["a","b"] ([e10](#e10))
+
+## Errors
+
+- [b/err](#flow-b/err) (environment): .assay/flows/b/err.star:5:14: shell.run: connection refused ⏎ in verify ([e46](#e46))
+
+## Skipped
+
+- [c/skip](#flow-c/skip): surface "db" is not bound in environment "local" ([e52](#e52))
 
 > **Insecure TLS:** surface `api` skipped certificate verification on 3 calls, first [e21](#e21).
 
 ## Findings
 
-- <a id="e15"></a>**e15** [a/fail](#flow-a/fail): cleanup `boom("ord-20261204-164137-krfr-94468f-1")` (registered [e7](#e7)) failed at [e14](#e14): .assay/flows/a/fail.star:4:9: fail: HTTP 500
+- <a id="e15"></a>[a/fail](#flow-a/fail): cleanup `boom("ord-20261204-164137-krfr-94468f-1")` (registered [e7](#e7)) failed at [e14](#e14): .assay/flows/a/fail.star:4:9: fail: HTTP 500 ([e15](#e15))
   - Leftovers: `ord-20261204-164137-krfr-94468f-1`
 
-## Summary
-
-1 pass, 1 fail, 1 error, 1 skipped
-
-| Flow | Verdict | Duration | Reason |
-| --- | --- | --- | --- |
-| [a/fail](#flow-a/fail) | ❌ fail | 0ms | expectation "list" failed: $\[?\]: expected "c", got none of "a", "b" |
-| [a/pass](#flow-a/pass) | ✅ pass | 1.3s |  |
-| [b/err](#flow-b/err) | ⚠️ error | 2ms | environment: .assay/flows/b/err.star:5:14: shell.run: connection refused ⏎ in verify |
-| [c/skip](#flow-c/skip) | ⏭️ skipped | 0ms | surface "db" is not bound in environment "local" |
-
-## <a id="flow-a/fail"></a>a/fail — ❌ fail
+## <a id="flow-a/fail"></a>❌ a/fail — 0ms
 
 > Fails.
 
-**Failure** at [e10](#e10):
+<details>
+<summary>1 step passed</summary>
 
-```text
-expect(…, "list").to_contain:
-$[?]: expected "c", got none of "a", "b"
-expected: "c"
-actual:   ["a","b"]
-```
-
-- <a id="e4"></a>**e4** warning `implicit_step`: verify does work before its first ctx.step, so it is recorded in an untitled step at `.assay/flows/a/fail.star:7:28`
+- <a id="e4"></a>⚠️ warning: verify does work before its first ctx.step, so it is recorded in an untitled step at `.assay/flows/a/fail.star:7:28` — `implicit_step` ([e4](#e4))
   - hint: start verify with ctx.step("…") to title its first step
 
-### <a id="e5"></a>Before the first step
+### <a id="e5"></a>Before the first step — 0ms
 
-- <a id="e6"></a>**e6** uid `ord-20261204-164137-krfr-94468f-1`
-- <a id="e7"></a>**e7** cleanup registered: `boom` with `["ord-20261204-164137-krfr-94468f-1"]`
+- <a id="e6"></a>uid `ord-20261204-164137-krfr-94468f-1` ([e6](#e6))
+- <a id="e7"></a>cleanup registered: `boom` with `["ord-20261204-164137-krfr-94468f-1"]` ([e7](#e7))
 
-### <a id="e9"></a>Step: Check
+</details>
 
-- <a id="e10"></a>**e10** ❌ expect `list` to_contain `"c"`: $\[?\]: expected "c", got none of "a", "b"
+### <a id="e9"></a>Step: Check — 0ms
+
+- <a id="e10"></a>❌ list contains "c": $[?]: expected "c", got none of "a", "b" ([e10](#e10))
   <details><summary>actual</summary>
 
   ```json
@@ -60,70 +56,66 @@ actual:   ["a","b"]
 
   </details>
 
-### <a id="e12"></a>~~Step: Later~~
-
-*Not reached* ([e12](#e12)).
+### <a id="e12"></a>~~Step: Later~~ — not reached ([e12](#e12))
 
 ### Cleanup
 
-- <a id="e14"></a>**e14** ❌ `boom` cleanup_failed (registered [e7](#e7)): .assay/flows/a/fail.star:4:9: fail: HTTP 500
+- <a id="e14"></a>❌ `boom` cleanup_failed (registered [e7](#e7)): .assay/flows/a/fail.star:4:9: fail: HTTP 500 ([e14](#e14))
 
-## <a id="flow-a/pass"></a>a/pass — ✅ pass
+## <a id="flow-a/pass"></a>✅ a/pass — 1.3s, 1 step
+
+<details>
+<summary>Steps</summary>
 
 > Passes.
 
-<details>
-<summary>Setup — 2ms</summary>
+### Setup — 2ms
 
-- <a id="e19"></a>**e19** uid `cust-20261204-164137-krfr-da8470-1`
-- <a id="e20"></a>**e20** cleanup registered: `ctx.log` with `["cust-20261204-164137-krfr-da8470-1"]`
-- <a id="e21"></a>**e21** ✅ `api.post` POST /customers → 201 — 2ms (<a id="e22"></a>[e22](#e22))
+- <a id="e19"></a>uid `cust-20261204-164137-krfr-da8470-1` ([e19](#e19))
+- <a id="e20"></a>cleanup registered: `ctx.log` with `["cust-20261204-164137-krfr-da8470-1"]` ([e20](#e20))
+- <a id="e21"></a>✅ `api.post` POST /customers → 201 — 2ms (<a id="e22"></a>[e21](#e21))
   <details><summary>payload</summary>
 
   ```json
   {
     "args": {
-      "check": true,
       "json": {
         "id": "cust-20261204-164137-krfr-da8470-1"
       },
-      "path": "/customers",
-      "timeout": "30s"
+      "path": "/customers"
     },
     "detail": {
       "tls_insecure": true,
       "url": "https://api.local/customers"
     },
     "result": {
-      "headers": {
-        "Content-Type": [
-          "application/json"
-        ]
-      },
-      "status": 201,
-      "text": "{\"ok\":true}"
+      "status": 201
     }
+  }
+  ```
+
+  `text`:
+
+  ```json
+  {
+    "ok": true
   }
   ```
 
   </details>
 
-</details>
+### <a id="e25"></a>Step: Echo — 274ms
 
-### <a id="e25"></a>Step: Echo
-
-- <a id="e26"></a>**e26** ✅ `shell.run` run \[echo hello\] — 2ms (<a id="e27"></a>[e27](#e27))
+- <a id="e26"></a>✅ `shell.run` run [echo hello] — 2ms (<a id="e27"></a>[e26](#e26))
   <details><summary>payload</summary>
 
   ```json
   {
     "args": {
-      "check": true,
       "cmd": [
         "echo",
         "hello"
-      ],
-      "timeout": "30s"
+      ]
     },
     "detail": {
       "argv": [
@@ -141,7 +133,7 @@ actual:   ["a","b"]
 
   </details>
 
-- <a id="e28"></a>**e28** ✅ expect `stdout` to_contain `"hello"`
+- <a id="e28"></a>✅ stdout contains "hello" ([e28](#e28))
   <details><summary>actual</summary>
 
   ```json
@@ -150,7 +142,7 @@ actual:   ["a","b"]
 
   </details>
 
-- <a id="e29"></a>**e29** log: done
+- <a id="e29"></a>log: done ([e29](#e29))
   <details><summary>data</summary>
 
   ```json
@@ -161,27 +153,24 @@ actual:   ["a","b"]
 
   </details>
 
-- <a id="e30"></a>**e30** poll every 1ms for up to 30s: <a id="e37"></a>matched after 2 attempts, 1ms, last value `Response(status = 200, text = "up")` ([e37](#e37))
+- <a id="e30"></a>poll every 1ms for up to 30s: matched after 2 attempts, 1ms, last value `Response(status = 200, text = "up")` (<a id="e37"></a>[e30](#e30))
   <details>
   <summary>1 earlier attempt</summary>
 
-  - <a id="e33"></a>**e33** attempt 1 at 0ms: not matched, value `Response(status = 503, text = "")`
-    - <a id="e31"></a>**e31** ✅ `api.get` GET /health → 503 — 0ms (<a id="e32"></a>[e32](#e32))
+  - <a id="e33"></a>attempt 1 at 0ms: not matched, value `Response(status = 503, text = "")` ([e33](#e33))
+    - <a id="e31"></a>✅ `api.get` GET /health → 503 — 0ms (<a id="e32"></a>[e31](#e31))
       <details><summary>payload</summary>
 
       ```json
       {
         "args": {
-          "check": true,
-          "path": "/health",
-          "timeout": "30s"
+          "path": "/health"
         },
         "detail": {
           "tls_insecure": true,
           "url": "https://api.local/health"
         },
         "result": {
-          "headers": {},
           "status": 503,
           "text": ""
         }
@@ -192,23 +181,20 @@ actual:   ["a","b"]
 
   </details>
 
-  - <a id="e36"></a>**e36** attempt 2 at 1ms: matched, value `Response(status = 200, text = "up")`
-    - <a id="e34"></a>**e34** ✅ `api.get` GET /health → 200 — 0ms (<a id="e35"></a>[e35](#e35))
+  - <a id="e36"></a>attempt 2 at 1ms: matched, value `Response(status = 200, text = "up")` ([e36](#e36))
+    - <a id="e34"></a>✅ `api.get` GET /health → 200 — 0ms (<a id="e35"></a>[e34](#e34))
       <details><summary>payload</summary>
 
       ```json
       {
         "args": {
-          "check": true,
-          "path": "/health",
-          "timeout": "30s"
+          "path": "/health"
         },
         "detail": {
           "tls_insecure": true,
           "url": "https://api.local/health"
         },
         "result": {
-          "headers": {},
           "status": 200,
           "text": "up"
         }
@@ -219,31 +205,24 @@ actual:   ["a","b"]
 
 ### Cleanup
 
-- <a id="e41"></a>**e41** ✅ `ctx.log` ok (registered [e20](#e20))
-  - <a id="e40"></a>**e40** log: cust-20261204-164137-krfr-da8470-1
+- <a id="e41"></a>✅ `ctx.log` ok (registered [e20](#e20)) ([e41](#e41))
+  - <a id="e40"></a>log: cust-20261204-164137-krfr-da8470-1 ([e40](#e40))
 
-## <a id="flow-b/err"></a>b/err — ⚠️ error
+</details>
+
+## <a id="flow-b/err"></a>⚠️ b/err — 2ms
 
 > Errors \| with a pipe.
 
-**Error (environment)** at [e46](#e46):
+### <a id="e45"></a>Step: Run — 2ms
 
-```text
-.assay/flows/b/err.star:5:14: shell.run: connection refused
-  in verify
-```
-
-### <a id="e45"></a>Step: Run
-
-- <a id="e46"></a>**e46** ❌ `shell.run` run echo '\`\`\`' \&\& false: connection refused — 2ms (<a id="e47"></a>[e47](#e47))
+- <a id="e46"></a>❌ `shell.run` run echo '\`\`\`' && false: connection refused — 2ms (<a id="e47"></a>[e46](#e46))
   <details><summary>payload</summary>
 
   ````json
   {
     "args": {
-      "check": true,
-      "cmd": "echo '```' && false",
-      "timeout": "30s"
+      "cmd": "echo '```' && false"
     },
     "detail": {
       "argv": [
@@ -263,9 +242,9 @@ actual:   ["a","b"]
 
   </details>
 
-## <a id="flow-c/skip"></a>c/skip — ⏭️ skipped
+## <a id="flow-c/skip"></a>⏭️ c/skip
 
 > Needs the database.
 
-Skipped ([e52](#e52)): surface "db" is not bound in environment "local"
+<a id="e52"></a>Skipped: surface "db" is not bound in environment "local" ([e52](#e52))
 

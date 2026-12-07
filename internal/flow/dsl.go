@@ -2,6 +2,7 @@ package flow
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -256,6 +257,11 @@ var matchers = map[string]matcher{
 	"to_match":       toMatch,
 	"to_be_at_least": bound(syntax.GE, "at least", "less than"),
 	"to_be_at_most":  bound(syntax.LE, "at most", "more than"),
+}
+
+// Matchers gives the names of the matchers an expectation offers, sorted.
+func Matchers() []string {
+	return slices.Sorted(maps.Keys(matchers))
 }
 
 // judge runs a matcher, records the expect event and ends the phase when

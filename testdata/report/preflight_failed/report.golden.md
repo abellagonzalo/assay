@@ -1,32 +1,21 @@
-# assay run 20261204-164150-80z7
+# ⛔ pre-flight failed · ⏭️ 2 skipped
 
-- **Environment:** none
-- **Outcome:** preflight\_failed
-- **Engine:** (devel)
-- **Started:** 2026-12-04 16:41:50Z
-- **Duration:** 0ms
+no environment · 0ms · 2026-12-04 16:41:50Z · run 20261204-164150-80z7 · assay (devel)
 
-## Findings
+Payloads are trimmed here; the full data is in `events.jsonl`.
 
-None.
-
-## Pre-flight
+## Pre-flight problems
 
 Pre-flight failed, so no flow ran.
 
-- <a id="e2"></a>**e2** error `no_environment`: no environment is selected at `.assay/config.yaml`
-  - hint: pass --env, set ASSAY\_ENV or set defaults.environment; environments are ci, local
-- <a id="e3"></a>**e3** error `missing_docstring`: flow x has no module docstring at `.assay/flows/x.star:1:1`
+- <a id="e2"></a>❌ error: no environment is selected at `.assay/config.yaml` — `no_environment` ([e2](#e2))
+  - hint: pass --env, set ASSAY_ENV or set defaults.environment; environments are ci, local
+- <a id="e3"></a>❌ error: flow x has no module docstring at `.assay/flows/x.star:1:1` — `missing_docstring` ([e3](#e3))
   - hint: start the file with a """…""" string that describes what the flow checks
-- <a id="e4"></a>**e4** warning `short_secret`: secret \<pin\> is under 6 characters at `.assay/config.yaml`
+- <a id="e4"></a>⚠️ warning: secret \<pin> is under 6 characters at `.assay/config.yaml` — `short_secret` ([e4](#e4))
   - hint: value redaction skips it
 
-## Summary
+## Skipped
 
-0 pass, 0 fail, 0 error, 2 skipped
-
-| Flow | Verdict | Duration | Reason |
-| --- | --- | --- | --- |
-| x | ⏭️ skipped |  | preflight |
-| y/z | ⏭️ skipped |  | preflight |
+All 2 flows skipped: pre-flight failed
 

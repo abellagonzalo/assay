@@ -75,10 +75,10 @@ func TestSigkillMidFlowLeavesEvidenceThatRendersAsIncomplete(t *testing.T) {
 		t.Fatalf("report exited %d: %s", r.code, r.stderr)
 	}
 	got := readReport(t, dir)
-	if !strings.Contains(got, "**Outcome:** incomplete") {
+	if !strings.HasPrefix(got, "# ⛔ incomplete: no run_finished") {
 		t.Errorf("report does not mark the run incomplete:\n%s", got)
 	}
-	findings := got[strings.Index(got, "## Findings"):strings.Index(got, "## Summary")]
+	findings := got[strings.Index(got, "## Findings"):strings.Index(got, "## <a id=\"flow-")]
 	unknown := regexp.MustCompile(fmt.Sprintf(`(?m)^- .*delete_customer.*registered \[e%d\]\(#e%d\).*outcome unknown.*\n  - Leftovers: `+"`%s`$", registered, registered, regexp.QuoteMeta(uid)))
 	if !unknown.MatchString(findings) {
 		t.Errorf("findings do not show the cleanup registered at e%d as outcome unknown with leftover %s:\n%s", registered, uid, findings)

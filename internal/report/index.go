@@ -36,6 +36,14 @@ type flowEvents struct {
 	events   []evidence.Event
 }
 
+// verdict gives the flow's verdict, or "" when it did not finish.
+func (f *flowEvents) verdict() evidence.Verdict {
+	if f.finished == nil {
+		return ""
+	}
+	return f.finished.Payload.(*evidence.FlowFinishedData).Verdict
+}
+
 func newIndex(run *evidence.Run) *index {
 	x := &index{run: run, events: map[int64]evidence.Event{}, minted: map[string][]string{}, cleaned: map[int64]bool{}}
 	events := run.Events

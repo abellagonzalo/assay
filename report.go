@@ -18,8 +18,9 @@ type Format string
 
 // The report formats.
 const (
-	// FormatMarkdown is report.md: a header, the findings, a summary table
-	// and a section per flow, every item citing its e<seq> anchor.
+	// FormatMarkdown is report.md: the verdict, the flows that did not
+	// pass, the findings and a section per flow, every item citing its
+	// e<seq> anchor.
 	FormatMarkdown Format = "markdown"
 	// FormatJUnit is junit.xml: one testsuite for the run and one
 	// testcase per flow, for CI dashboards.
@@ -44,6 +45,8 @@ var renderers = map[Format]struct {
 	FormatMarkdown: {ReportFile, func(run *evidence.Run, types []*surface.Type) []byte {
 		return report.Markdown(run, func(typ, primitive string, args map[string]any, result any) string {
 			return summarize(types, typ, primitive, args, result)
+		}, func(typ, primitive, field string) bool {
+			return verbose(types, typ, primitive, field)
 		})
 	}},
 	FormatJUnit: {JUnitFile, func(run *evidence.Run, _ []*surface.Type) []byte { return report.JUnit(run) }},
@@ -95,21 +98,40 @@ func render(types []*surface.Type, runDir string, format Format) error {
 // summarize gives a call's one-line form from its surface type's
 // Summary, for the surface types this binary registers.
 func summarize(types []*surface.Type, typ, primitive string, args map[string]any, result any) string {
-	i := slices.IndexFunc(types, func(t *surface.Type) bool { return t.Name == typ })
-	if i < 0 {
+	p := primitiveOf(types, typ, primitive)
+	if p == nil || p.Summary == nil {
 		return ""
 	}
-	t := types[i]
-	j := slices.IndexFunc(t.Primitives, func(p surface.Primitive) bool { return p.Name == primitive })
-	if j < 0 || t.Primitives[j].Summary == nil {
-		return ""
-	}
-	p := t.Primitives[j]
 	// A result object is recorded as its fields.
 	if fields, ok := result.(map[string]any); ok && p.Returns != nil {
 		result = p.Returns.New(fields)
 	}
 	return p.Summary(args, result)
+}
+
+// verbose says whether field of the result object a primitive of a
+// registered surface type returns is Verbose.
+func verbose(types []*surface.Type, typ, primitive, field string) bool {
+	p := primitiveOf(types, typ, primitive)
+	if p == nil || p.Returns == nil {
+		return false
+	}
+	i := slices.IndexFunc(p.Returns.Fields, func(f surface.Field) bool { return f.Name == field })
+	return i >= 0 && p.Returns.Fields[i].Verbose
+}
+
+// primitiveOf gives the primitive of a registered surface type, or nil.
+func primitiveOf(types []*surface.Type, typ, primitive string) *surface.Primitive {
+	i := slices.IndexFunc(types, func(t *surface.Type) bool { return t.Name == typ })
+	if i < 0 {
+		return nil
+	}
+	t := types[i]
+	j := slices.IndexFunc(t.Primitives, func(p surface.Primitive) bool { return p.Name == primitive })
+	if j < 0 {
+		return nil
+	}
+	return &t.Primitives[j]
 }
 
 // FindRun gives the run directory ref names: the path of a run
