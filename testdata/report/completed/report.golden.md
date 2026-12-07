@@ -1,33 +1,46 @@
-# ❌ 1 failed · ⚠️ 1 error · ⏭️ 1 skipped · ✅ 1 passed
+# QA report: run 20261204-164137-krfr
 
 local · 1.3s · 2026-12-04 16:41:37Z · run 20261204-164137-krfr · assay v0.4.0
 
 Flows from: `8489a7e2c1f0b9d3a4e5f60718293a4b5c6d7e8f` (local checkout, uncommitted changes)
 
-Payloads are trimmed here; the full data is in `events.jsonl`.
+> [!WARNING]
+> - **Insecure TLS:** surface `api` skipped certificate verification on 3 calls, first [e21](#e21).
 
-## Failed
-
-- [a/fail](#flow-a/fail): list — expected to contain "c", got ["a","b"] ([e10](#e10))
-
-## Errors
-
-- [b/err](#flow-b/err) (environment): .assay/flows/b/err.star:5:14: shell.run: connection refused ⏎ in verify ([e46](#e46))
-
-## Skipped
-
-- [c/skip](#flow-c/skip): surface "db" is not bound in environment "local" ([e52](#e52))
-
-> **Insecure TLS:** surface `api` skipped certificate verification on 3 calls, first [e21](#e21).
+| Flow | Goal | Verdict |
+|---|---|---|
+| [a/fail](#flow-a/fail) | Fails. | ❌ fail |
+| [a/pass](#flow-a/pass) | Passes. | ✅ pass |
+| [b/err](#flow-b/err) | Errors \| with a pipe. | ⚠️ error |
+| [c/skip](#flow-c/skip) | Needs the database. | ⏭️ skipped |
 
 ## Findings
 
-- <a id="e15"></a>[a/fail](#flow-a/fail): cleanup `boom("ord-20261204-164137-krfr-94468f-1")` (registered [e7](#e7)) failed at [e14](#e14): .assay/flows/a/fail.star:4:9: fail: HTTP 500 ([e15](#e15))
+- ⚠️ <a id="e15"></a>[a/fail](#flow-a/fail): cleanup `boom("ord-20261204-164137-krfr-94468f-1")` (registered [e7](#e7)) failed at [e14](#e14): .assay/flows/a/fail.star:4:9: fail: HTTP 500 ([e15](#e15))
   - Leftovers: `ord-20261204-164137-krfr-94468f-1`
 
-## <a id="flow-a/fail"></a>❌ a/fail — 0ms
+## <a id="flow-a/fail"></a>a/fail — ❌ fail
 
 > Fails.
+
+**Expected result**
+
+1. list: contains "c"
+
+**Actual result**
+
+1. ❌ list: got ["a","b"] (expected to contain "c") ([e10](#e10))
+
+   ```json
+   [
+     "a",
+     "b"
+   ]
+   ```
+
+Not reached: Step: Later ([e12](#e12))
+
+**Evidence**
 
 <details>
 <summary>1 step passed</summary>
@@ -62,12 +75,22 @@ Payloads are trimmed here; the full data is in `events.jsonl`.
 
 - <a id="e14"></a>❌ `boom` cleanup_failed (registered [e7](#e7)): .assay/flows/a/fail.star:4:9: fail: HTTP 500 ([e14](#e14))
 
-## <a id="flow-a/pass"></a>✅ a/pass — 1.3s, 1 step
-
-<details>
-<summary>Steps</summary>
+## <a id="flow-a/pass"></a>a/pass — ✅ pass
 
 > Passes.
+
+**Expected result**
+
+1. stdout: contains "hello"
+2. poll every 1ms for up to 30s matches
+
+**Actual result**
+
+1. ✅ stdout: "hello\n" ([e28](#e28))
+2. ✅ poll: matched on attempt 2, `Response(status = 200, text = "up")` ([e30](#e30))
+
+<details>
+<summary>Evidence</summary>
 
 ### Setup — 2ms
 
@@ -210,9 +233,44 @@ Payloads are trimmed here; the full data is in `events.jsonl`.
 
 </details>
 
-## <a id="flow-b/err"></a>⚠️ b/err — 2ms
+## <a id="flow-b/err"></a>b/err — ⚠️ error
 
 > Errors \| with a pipe.
+
+**Expected result**
+
+_No checks._
+
+**Actual result**
+
+1. ⚠️ error (environment): .assay/flows/b/err.star:5:14: shell.run: connection refused ⏎ in verify ([e46](#e46))
+   - ❌ `shell.run` run echo '\`\`\`' && false: connection refused — 2ms ([e46](#e46))
+     <details><summary>payload</summary>
+
+     ````json
+     {
+       "args": {
+         "cmd": "echo '```' && false"
+       },
+       "detail": {
+         "argv": [
+           "sh",
+           "-c",
+           "echo '```' && false"
+         ]
+       },
+       "error": "connection refused",
+       "result": {
+         "exit_code": 1,
+         "stderr": "",
+         "stdout": "```\n"
+       }
+     }
+     ````
+
+     </details>
+
+**Evidence**
 
 ### <a id="e45"></a>Step: Run — 2ms
 
@@ -242,9 +300,10 @@ Payloads are trimmed here; the full data is in `events.jsonl`.
 
   </details>
 
-## <a id="flow-c/skip"></a>⏭️ c/skip
+## <a id="flow-c/skip"></a>c/skip — ⏭️ skipped
 
 > Needs the database.
 
 <a id="e52"></a>Skipped: surface "db" is not bound in environment "local" ([e52](#e52))
 
+<sub>Payloads are trimmed here; the full data is in `events.jsonl`.</sub>

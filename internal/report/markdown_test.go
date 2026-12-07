@@ -33,8 +33,8 @@ func render(t *testing.T, lines ...string) string {
 
 func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
 
-func TestReportOpensWithTheVerdictLine(t *testing.T) {
-	if got, want := firstLine(fixture(t, "completed")), "# ❌ 1 failed · ⚠️ 1 error · ⏭️ 1 skipped · ✅ 1 passed"; got != want {
+func TestReportOpensWithTheRunID(t *testing.T) {
+	if got, want := firstLine(fixture(t, "completed")), "# QA report: run 20261204-164137-krfr"; got != want {
 		t.Errorf("first line = %q, want %q", got, want)
 	}
 }
@@ -46,7 +46,7 @@ const (
 	finished = `{"seq":99,"ts":"2026-12-04T16:41:38Z","type":"run_finished","duration_ms":1000,"outcome":"completed"}`
 )
 
-func TestVerdictLineLeadsWithHowARunEndedAbnormally(t *testing.T) {
+func TestWarningBoxLeadsWithHowARunEndedAbnormally(t *testing.T) {
 	for name, tc := range map[string]struct {
 		lines []string
 		want  string
@@ -54,25 +54,28 @@ func TestVerdictLineLeadsWithHowARunEndedAbnormally(t *testing.T) {
 		"aborted": {[]string{started, passA, `{"seq":4,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/b"}
 {"seq":5,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/b","verdict":"skipped","reason":"run aborted: interrupted"}`,
 			`{"seq":6,"ts":"2026-12-04T16:41:38Z","type":"run_finished","outcome":"aborted","reason":"interrupted"}`},
-			"# ⛔ aborted: interrupted · ⏭️ 1 skipped · ✅ 1 passed"},
-		"incomplete": {[]string{started, passA}, "# ⛔ incomplete: no run_finished · ⏭️ 1 skipped · ✅ 1 passed"},
+			"> - ⛔ aborted: interrupted\n"},
+		"incomplete": {[]string{started, passA}, "> - ⛔ incomplete: no run_finished\n"},
 		"pre-flight failed": {[]string{started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"run_finished","outcome":"preflight_failed"}`},
-			"# ⛔ pre-flight failed · ⏭️ 2 skipped"},
+			"> - ⛔ pre-flight failed, so no flow ran\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := firstLine(render(t, tc.lines...)); got != tc.want {
-				t.Errorf("first line = %q, want %q", got, tc.want)
+			if got := render(t, tc.lines...); !strings.Contains(got, "> [!WARNING]\n"+tc.want) {
+				t.Errorf("want the warning box to open with %q, got:\n%s", tc.want, got)
 			}
 		})
+	}
+	if got := render(t, started, passA, finished); strings.Contains(got, "[!WARNING]") {
+		t.Errorf("a clean run has a warning box:\n%s", got)
 	}
 }
 
 func TestHeaderGivesTheRunOnOneLineThenWhereTheFlowsCameFrom(t *testing.T) {
 	got := fixture(t, "completed")
-	want := "# ❌ 1 failed · ⚠️ 1 error · ⏭️ 1 skipped · ✅ 1 passed\n\n" +
+	want := "# QA report: run 20261204-164137-krfr\n\n" +
 		"local · 1.3s · 2026-12-04 16:41:37Z · run 20261204-164137-krfr · assay v0.4.0\n\n" +
 		"Flows from: `8489a7e2c1f0b9d3a4e5f60718293a4b5c6d7e8f` (local checkout, uncommitted changes)\n\n" +
-		"Payloads are trimmed here; the full data is in `events.jsonl`.\n\n"
+		"> [!WARNING]\n"
 	if !strings.HasPrefix(got, want) {
 		t.Errorf("report does not start with\n%s\ngot:\n%s", want, got)
 	}
@@ -82,45 +85,144 @@ func TestHeaderGivesTheRunOnOneLineThenWhereTheFlowsCameFrom(t *testing.T) {
 	}
 }
 
-func TestFailedErrorsAndSkippedListsComeFirstOneLinePerFlow(t *testing.T) {
+func TestSummaryTableListsEveryFlowOnceWithItsGoalAndVerdict(t *testing.T) {
 	got := fixture(t, "completed")
-	want := "## Failed\n\n" +
-		"- [a/fail](#flow-a/fail): list — expected to contain \"c\", got [\"a\",\"b\"] ([e10](#e10))\n\n" +
-		"## Errors\n\n" +
-		"- [b/err](#flow-b/err) (environment): .assay/flows/b/err.star:5:14: shell.run: connection refused ⏎ in verify ([e46](#e46))\n\n" +
-		"## Skipped\n\n" +
-		"- [c/skip](#flow-c/skip): surface \"db\" is not bound in environment \"local\" ([e52](#e52))\n\n"
-	i := strings.Index(got, want)
-	if i < 0 {
-		t.Fatalf("report does not hold the lists\n%s\ngot:\n%s", want, got)
+	want := "| Flow | Goal | Verdict |\n|---|---|---|\n" +
+		"| [a/fail](#flow-a/fail) | Fails. | ❌ fail |\n" +
+		"| [a/pass](#flow-a/pass) | Passes. | ✅ pass |\n" +
+		"| [b/err](#flow-b/err) | Errors \\| with a pipe. | ⚠️ error |\n" +
+		"| [c/skip](#flow-c/skip) | Needs the database. | ⏭️ skipped |\n\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("want the table\n%s\ngot:\n%s", want, got)
 	}
-	if flow := strings.Index(got, `<a id="flow-`); flow < i {
-		t.Errorf("a flow section comes before the lists")
-	}
-	if strings.Contains(got, "## Summary") || strings.Contains(got, "| Flow |") {
-		t.Errorf("report still has the summary table:\n%s", got)
+	for _, gone := range []string{"## Failed", "## Errors", "## Skipped", "## Unfinished"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("report still has %q", gone)
+		}
 	}
 }
 
-func TestFailedExpectationIsPhrased(t *testing.T) {
+func TestSummaryTableGoalIsTheDocstringsFirstLine(t *testing.T) {
+	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a","description":"Checks the limit.\n\nMore detail."}
+{"seq":3,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"pass"}`, finished)
+	if !strings.Contains(got, "| [g/a](#flow-g/a) | Checks the limit. | ✅ pass |\n") {
+		t.Errorf("goal is not the docstring's first line:\n%s", got)
+	}
+	if !strings.Contains(got, "> Checks the limit.\n>\n> More detail.\n") {
+		t.Errorf("the section does not give the full docstring:\n%s", got)
+	}
+	if !strings.Contains(render(t, started, passA, finished), "| [g/a](#flow-g/a) | — | ✅ pass |\n") {
+		t.Errorf("a flow without a docstring has no — goal")
+	}
+}
+
+func TestFailedCheckIsPhrasedAsWhatItGotAndExpected(t *testing.T) {
 	expect := func(fields string) string {
 		return `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a"}
 {"seq":3,"ts":"2026-12-04T16:41:37Z","type":"phase_started","flow":"g/a","phase":"verify"}
 {"seq":4,"ts":"2026-12-04T16:41:37Z","type":"expect","flow":"g/a","phase":"verify","label":"limit","ok":false,` + fields + `}
 {"seq":5,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"fail","reason":"expectation failed"}`
 	}
-	for fields, want := range map[string]string{
-		`"matcher":"to_be_at_least","expected":1000000,"actual":100`:                                                          "limit — expected ≥ 1000000, got 100",
-		`"matcher":"to_be_at_least","negated":true,"expected":1,"actual":100`:                                                 "limit — expected < 1, got 100",
-		`"matcher":"to_equal","expected":{"a":1,"b":2},"actual":{},"paths":["$.a: missing","$.b: missing"],"paths_omitted":1`: "limit — differs at 3 paths",
-		`"matcher":"to_equal","expected":3,"actual":4`:                                                                        "limit — expected 3, got 4",
-		`"matcher":"to_shine","expected":3,"actual":4`:                                                                        "limit — expected to_shine 3, got 4",
-		`"matcher":"to_shine","negated":true,"expected":3,"actual":4`:                                                         `limit — expected not\_.to_shine 3, got 4`,
+	for fields, want := range map[string][2]string{
+		`"matcher":"to_be_at_least","expected":1000000,"actual":100`:          {"limit: ≥ 1000000", "limit: got 100 (expected ≥ 1000000)"},
+		`"matcher":"to_be_at_least","negated":true,"expected":1,"actual":100`: {"limit: < 1", "limit: got 100 (expected < 1)"},
+		`"matcher":"to_equal","expected":3,"actual":4`:                        {"limit: = 3", "limit: got 4 (expected 3)"},
+		`"matcher":"to_shine","expected":3,"actual":4`:                        {"limit: to_shine 3", "limit: got 4 (expected to_shine 3)"},
+		`"matcher":"to_shine","negated":true,"expected":3,"actual":4`:         {`limit: not\_.to_shine 3`, `limit: got 4 (expected not\_.to_shine 3)`},
 	} {
 		got := render(t, started, expect(fields), finished)
-		line := "- [g/a](#flow-g/a): " + want + " ([e4](#e4))\n"
-		if !strings.Contains(got, line) {
-			t.Errorf("%s: want the line\n%sgot:\n%s", fields, line, got)
+		for _, line := range []string{"**Expected result**\n\n1. " + want[0] + "\n", "**Actual result**\n\n1. ❌ " + want[1] + " ([e4](#e4))\n"} {
+			if !strings.Contains(got, line) {
+				t.Errorf("%s: want the line\n%sgot:\n%s", fields, line, got)
+			}
+		}
+	}
+	diff := render(t, started, expect(`"matcher":"to_equal","expected":{"a":1,"b":2},"actual":{},"paths":["$.a: missing","$.b: missing"],"paths_omitted":1`), finished)
+	if !strings.Contains(diff, "1. ❌ limit: got {} (expected {\"a\":1,\"b\":2}) ([e4](#e4))\n   - $.a: missing\n   - $.b: missing\n   - … and 1 more path\n") {
+		t.Errorf("a failed diff does not list its paths under it:\n%s", diff)
+	}
+}
+
+func TestCheckWithoutALabelIsNamedByWhereItIs(t *testing.T) {
+	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a"}
+{"seq":3,"ts":"2026-12-04T16:41:37Z","type":"phase_started","flow":"g/a","phase":"verify"}
+{"seq":4,"ts":"2026-12-04T16:41:37Z","type":"expect","flow":"g/a","phase":"verify","label":"","matcher":"to_equal","expected":2,"actual":2,"ok":true,"file":".assay/flows/g/a.star","line":7,"col":5}
+{"seq":5,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"pass"}`, finished)
+	for _, want := range []string{"1. = 2 at `.assay/flows/g/a.star:7`\n", "1. ✅ `.assay/flows/g/a.star:7`: 2 ([e4](#e4))\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want\n%sgot:\n%s", want, got)
+		}
+	}
+}
+
+func TestFailingFlowGivesExpectedAndActualResults(t *testing.T) {
+	got := fixture(t, "completed")
+	section := got[strings.Index(got, `<a id="flow-a/fail">`):strings.Index(got, `<a id="flow-a/pass">`)]
+	want := "a/fail — ❌ fail\n\n> Fails.\n\n" +
+		"**Expected result**\n\n1. list: contains \"c\"\n\n" +
+		"**Actual result**\n\n1. ❌ list: got [\"a\",\"b\"] (expected to contain \"c\") ([e10](#e10))\n\n" +
+		"   ```json\n   [\n     \"a\",\n     \"b\"\n   ]\n   ```\n\n" +
+		"Not reached: Step: Later ([e12](#e12))\n\n**Evidence**\n\n"
+	if !strings.Contains(section, want) {
+		t.Errorf("want\n%s\ngot:\n%s", want, section)
+	}
+}
+
+func TestPassingFlowGivesItsResultsAndClosesItsEvidence(t *testing.T) {
+	got := fixture(t, "completed")
+	section := got[strings.Index(got, `<a id="flow-a/pass">`):strings.Index(got, `<a id="flow-b/err">`)]
+	want := "a/pass — ✅ pass\n\n> Passes.\n\n" +
+		"**Expected result**\n\n1. stdout: contains \"hello\"\n2. poll every 1ms for up to 30s matches\n\n" +
+		"**Actual result**\n\n1. ✅ stdout: \"hello\\n\" ([e28](#e28))\n" +
+		"2. ✅ poll: matched on attempt 2, `Response(status = 200, text = \"up\")` ([e30](#e30))\n\n" +
+		"<details>\n<summary>Evidence</summary>\n\n### Setup"
+	if !strings.Contains(section, want) {
+		t.Errorf("want\n%s\ngot:\n%s", want, section)
+	}
+	if !strings.HasSuffix(section, "</details>\n\n## ") {
+		t.Errorf("the evidence does not close at the end of the section:\n%s", section)
+	}
+}
+
+func TestErroredFlowEndsItsActualResultWithTheErrorAndTheFailingCall(t *testing.T) {
+	got := fixture(t, "completed")
+	section := got[strings.Index(got, `<a id="flow-b/err">`):strings.Index(got, `<a id="flow-c/skip">`)]
+	want := "**Expected result**\n\n_No checks._\n\n**Actual result**\n\n" +
+		"1. ⚠️ error (environment): .assay/flows/b/err.star:5:14: shell.run: connection refused ⏎ in verify ([e46](#e46))\n" +
+		"   - ❌ `shell.run`: connection refused — 2ms ([e46](#e46))\n" +
+		"     <details><summary>payload</summary>\n"
+	if !strings.Contains(section, want) {
+		t.Errorf("want\n%s\ngot:\n%s", want, section)
+	}
+}
+
+func TestFailedCheckNestsTheCallThatProducedItsValue(t *testing.T) {
+	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a"}
+{"seq":3,"ts":"2026-12-04T16:41:37Z","type":"phase_started","flow":"g/a","phase":"verify"}
+{"seq":4,"ts":"2026-12-04T16:41:37Z","type":"call_started","flow":"g/a","phase":"verify","surface":"api","surface_type":"http","primitive":"get","args":{"path":"/x"}}
+{"seq":5,"ts":"2026-12-04T16:41:37Z","type":"call_finished","flow":"g/a","phase":"verify","duration_ms":1,"call":4,"result":{"status":500}}
+{"seq":6,"ts":"2026-12-04T16:41:37Z","type":"expect","flow":"g/a","phase":"verify","label":"status","matcher":"to_equal","expected":200,"actual":500,"ok":false}
+{"seq":7,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"fail","reason":"expectation failed"}`, finished)
+	want := "1. ❌ status: got 500 (expected 200) ([e6](#e6))\n\n   ```json\n   500\n   ```\n\n" +
+		"   - ✅ `api.get` — 1ms ([e4](#e4))\n     <details><summary>payload</summary>\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("want\n%s\ngot:\n%s", want, got)
+	}
+	if n := strings.Count(got, `<a id="e4"></a>`); n != 1 {
+		t.Errorf("the culprit call's anchor appears %d times, want once:\n%s", n, got)
+	}
+}
+
+func TestFailedPollGivesItsLastAttempt(t *testing.T) {
+	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a"}
+{"seq":3,"ts":"2026-12-04T16:41:37Z","type":"phase_started","flow":"g/a","phase":"verify"}
+{"seq":4,"ts":"2026-12-04T16:41:37Z","type":"poll_started","flow":"g/a","phase":"verify","timeout":"1s","interval":"10ms","check":true}
+{"seq":5,"ts":"2026-12-04T16:41:37Z","type":"poll_attempt","flow":"g/a","phase":"verify","attempt":3,"poll":4,"elapsed_ms":990,"matched":false,"value":"503","calls":[]}
+{"seq":6,"ts":"2026-12-04T16:41:37Z","type":"poll_finished","flow":"g/a","phase":"verify","duration_ms":1000,"poll":4,"outcome":"exhausted","attempts":3,"value":"503"}
+{"seq":7,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"fail","reason":"poll exhausted"}`, finished)
+	for _, want := range []string{"1. poll every 10ms for up to 1s matches\n", "1. ❌ poll: exhausted after 3 attempts, last value `503` ([e4](#e4))\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want\n%sgot:\n%s", want, got)
 		}
 	}
 }
@@ -130,13 +232,6 @@ func TestEveryMatcherHasAPhrasing(t *testing.T) {
 		if _, ok := phrasing[m]; !ok {
 			t.Errorf("matcher %s has no phrasing", m)
 		}
-	}
-}
-
-func TestSkippedFlowsSharingAReasonCollapse(t *testing.T) {
-	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"run_finished","outcome":"preflight_failed"}`)
-	if !strings.Contains(got, "## Skipped\n\nAll 2 flows skipped: pre-flight failed\n\n") {
-		t.Errorf("skipped flows do not collapse:\n%s", got)
 	}
 }
 
@@ -181,7 +276,7 @@ func TestFindingsAreOmittedWhenThereAreNone(t *testing.T) {
 func TestTopOfTheReportComesInOrder(t *testing.T) {
 	got := fixture(t, "completed")
 	last := -1
-	for _, h := range []string{"# ❌", "## Failed", "## Errors", "## Skipped", "> **Insecure TLS:**", "## Findings", `## <a id="flow-a/fail">`} {
+	for _, h := range []string{"# QA report", "\nlocal · ", "\nFlows from:", "> [!WARNING]", "> - **Insecure TLS:**", "| Flow | Goal | Verdict |", "## Findings", `## <a id="flow-a/fail">`, "<sub>Payloads are trimmed here"} {
 		i := strings.Index(got, h)
 		if i <= last {
 			t.Fatalf("%q is at %d, want it after %d:\n%s", h, i, last, got)
@@ -192,23 +287,24 @@ func TestTopOfTheReportComesInOrder(t *testing.T) {
 
 const problem = `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"preflight_problem","code":"short_secret","severity":"warning","file":".assay/config.yaml","message":"secret <pin> is under 6 characters","hint":"value redaction skips it"}`
 
-func TestPreflightProblemsFollowTheFlowsWhenPreflightPassed(t *testing.T) {
+func TestPreflightProblemsGoInTheWarningBox(t *testing.T) {
 	got := render(t, started, problem, strings.ReplaceAll(passA, `"seq":2,`, `"seq":5,`), finished)
-	flow, pre := strings.Index(got, `<a id="flow-g/a">`), strings.Index(got, "## Pre-flight problems")
-	if flow < 0 || pre < flow {
-		t.Errorf("want pre-flight problems after the flow sections:\n%s", got)
-	}
-	want := "- <a id=\"e2\"></a>⚠️ warning: secret \\<pin> is under 6 characters at `.assay/config.yaml` — `short_secret` ([e2](#e2))\n  - hint: value redaction skips it\n"
+	want := "> [!WARNING]\n> - <a id=\"e2\"></a>⚠️ warning: secret \\<pin> is under 6 characters at `.assay/config.yaml` — `short_secret` ([e2](#e2))\n>   - hint: value redaction skips it\n\n| Flow |"
 	if !strings.Contains(got, want) {
 		t.Errorf("want the problem as\n%sgot:\n%s", want, got)
 	}
 }
 
-func TestPreflightProblemsComeFirstWhenPreflightFailed(t *testing.T) {
+func TestFailedPreflightSkipsEveryFlowInTheTable(t *testing.T) {
 	got := render(t, started, problem, `{"seq":3,"ts":"2026-12-04T16:41:37Z","type":"run_finished","outcome":"preflight_failed"}`)
-	pre, skipped := strings.Index(got, "## Pre-flight problems"), strings.Index(got, "## Skipped")
-	if pre < 0 || skipped < pre {
-		t.Errorf("want pre-flight problems before the verdict lists:\n%s", got)
+	for _, want := range []string{
+		"> [!WARNING]\n> - ⛔ pre-flight failed, so no flow ran\n> - <a id=\"e2\"></a>⚠️ warning",
+		"| [g/a](#flow-g/a) | — | ⏭️ skipped |\n| [g/b](#flow-g/b) | — | ⏭️ skipped |\n",
+		"## <a id=\"flow-g/a\"></a>g/a — ⏭️ skipped\n\nSkipped: pre-flight failed\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want\n%sgot:\n%s", want, got)
+		}
 	}
 }
 
@@ -219,30 +315,14 @@ func TestNoLineStartsWithAnEventID(t *testing.T) {
 	}
 }
 
-func TestPassingFlowIsOneLineWithItsStepsClosed(t *testing.T) {
-	got := fixture(t, "completed")
-	want := "## <a id=\"flow-a/pass\"></a>✅ a/pass — 1.3s, 1 step\n\n<details>\n<summary>Steps</summary>\n\n"
-	if !strings.Contains(got, want) {
-		t.Errorf("want the passing flow to open with\n%sgot:\n%s", want, got)
-	}
-}
-
-func TestFailingFlowShowsItsFailingStepOpenAndTheFailureOnce(t *testing.T) {
+func TestFailingFlowShowsItsFailingStepOpen(t *testing.T) {
 	got := fixture(t, "completed")
 	section := got[strings.Index(got, `<a id="flow-a/fail">`):strings.Index(got, `<a id="flow-a/pass">`)]
 	collapsed := "<details>\n<summary>1 step passed</summary>\n\n"
 	step := `### <a id="e9"></a>Step: Check`
 	c, s := strings.Index(section, collapsed), strings.Index(section, step)
-	if c < 0 || s < 0 || s < c || strings.Contains(section[c:s], "<details>\n<summary>1") && !strings.Contains(section[c:s], "</details>") {
+	if c < 0 || s < 0 || s < c || !strings.Contains(section[c:s], "</details>") {
 		t.Errorf("want the earlier steps collapsed before the open failing step:\n%s", section)
-	}
-	if n := strings.Count(got, `expected "c", got none of "a", "b"`); n != 1 {
-		t.Errorf("the failure message appears %d times, want once:\n%s", n, got)
-	}
-	for _, gone := range []string{"**Failure**", "**Error**", "```text"} {
-		if strings.Contains(got, gone) {
-			t.Errorf("report still has the excerpt block %q", gone)
-		}
 	}
 	if !strings.Contains(section, "### <a id=\"e12\"></a>~~Step: Later~~ — not reached ([e12](#e12))\n") {
 		t.Errorf("an unreached step is not one line:\n%s", section)
@@ -268,7 +348,7 @@ func TestErrorWithoutACauseEventShowsTheReasonOnTheStepItStopped(t *testing.T) {
 
 func TestSkippedFlowSectionGivesItsReason(t *testing.T) {
 	got := fixture(t, "completed")
-	want := "## <a id=\"flow-c/skip\"></a>⏭️ c/skip\n\n> Needs the database.\n\n<a id=\"e52\"></a>Skipped: surface \"db\" is not bound in environment \"local\" ([e52](#e52))\n"
+	want := "## <a id=\"flow-c/skip\"></a>c/skip — ⏭️ skipped\n\n> Needs the database.\n\n<a id=\"e52\"></a>Skipped: surface \"db\" is not bound in environment \"local\" ([e52](#e52))\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("want\n%sgot:\n%s", want, got)
 	}
@@ -335,8 +415,9 @@ func TestRepeatedCallRefersToItsFirstOccurrence(t *testing.T) {
 func TestIncompleteRunListsItsUnfinishedAndUnstartedFlows(t *testing.T) {
 	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a"}`)
 	for _, want := range []string{
-		"## Unfinished\n\n- [g/a](#flow-g/a): no flow_finished\n",
-		"## Skipped\n\n- g/b: not started, the run did not finish\n",
+		"| [g/a](#flow-g/a) | — | ❔ unfinished |\n| [g/b](#flow-g/b) | — | ⏭️ skipped |\n",
+		"## <a id=\"flow-g/a\"></a>g/a — ❔ unfinished\n",
+		"## <a id=\"flow-g/b\"></a>g/b — ⏭️ skipped\n\nSkipped: not started, the run did not finish\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want\n%sgot:\n%s", want, got)

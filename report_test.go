@@ -78,10 +78,10 @@ func TestMarkdownReportMatchesItsGoldenFile(t *testing.T) {
 	}
 }
 
-func TestReportLeadsWithTheVerdictThenTheListsThenTheFindings(t *testing.T) {
+func TestReportLeadsWithTheWarningsThenTheTableThenTheFindings(t *testing.T) {
 	got := renderFixture(t, "completed")
 	last := -1
-	for _, h := range []string{"# ❌ 1 failed", "## Failed", "## Errors", "## Skipped", "## Findings", "## <a id=\"flow-"} {
+	for _, h := range []string{"# QA report: run 20261204-164137-krfr", "> [!WARNING]", "| Flow | Goal | Verdict |", "## Findings", "## <a id=\"flow-", "<sub>Payloads are trimmed"} {
 		i := strings.Index(got, h)
 		if i <= last {
 			t.Fatalf("want %q after the sections before it, got it at %d:\n%s", h, i, got)
@@ -91,6 +91,27 @@ func TestReportLeadsWithTheVerdictThenTheListsThenTheFindings(t *testing.T) {
 	findings := got[strings.Index(got, "## Findings"):strings.Index(got, "## <a id=\"flow-")]
 	if !strings.Contains(findings, "ord-20261204-164137-krfr-94468f-1") {
 		t.Errorf("findings section does not list the leftover:\n%s", findings)
+	}
+}
+
+// TestEveryFlowIsInTheTableOnceLinkedToItsSection checks each flow
+// run_started names has one table row, linking to a section that exists.
+func TestEveryFlowIsInTheTableOnceLinkedToItsSection(t *testing.T) {
+	for _, name := range []string{"completed", "preflight_failed"} {
+		got := renderFixture(t, name)
+		run, err := evidence.ReadRun(filepath.Join("testdata", "report", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range run.Events[0].Payload.(*evidence.RunStartedData).Flows {
+			row := regexp.MustCompile(`(?m)^\| \[` + regexp.QuoteMeta(id) + `\]\(#flow-` + regexp.QuoteMeta(id) + `\) \|`)
+			if n := len(row.FindAllString(got, -1)); n != 1 {
+				t.Errorf("%s: flow %s has %d table rows, want 1", name, id, n)
+			}
+			if !strings.Contains(got, `<a id="flow-`+id+`"></a>`) {
+				t.Errorf("%s: flow %s has no section to link to", name, id)
+			}
+		}
 	}
 }
 
@@ -124,7 +145,7 @@ func TestEveryCallAndExpectationCarriesItsAnchor(t *testing.T) {
 
 func TestPreflightFailureReportListsTheProblemsAndSkipsEveryFlow(t *testing.T) {
 	got := renderFixture(t, "preflight_failed")
-	for _, want := range []string{"no_environment", "missing_docstring", "short_secret", "All 2 flows skipped: pre-flight failed"} {
+	for _, want := range []string{"no_environment", "missing_docstring", "short_secret", "> - ⛔ pre-flight failed", "| [x](#flow-x) | — | ⏭️ skipped |"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report does not mention %q:\n%s", want, got)
 		}

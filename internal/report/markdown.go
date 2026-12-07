@@ -23,34 +23,32 @@ type Summarize func(surfaceType, primitive string, args map[string]any, result a
 // primitive returns is verbose, so that a report leaves it out.
 type Verbose func(surfaceType, primitive, field string) bool
 
-// Markdown renders run as a Markdown report. It leads with the verdict
-// line and a short header, then, when pre-flight failed, its problems;
-// the flows that failed, errored and were skipped, one line each; any
-// insecure TLS; and the findings. A section per flow follows in run
-// order, then the pre-flight problems of a run whose pre-flight passed.
-// Every item carries the anchor of the event it renders, e<seq>, and
-// ends citing it. A run with no run_finished renders as incomplete, and
-// each of its cleanups with no recorded outcome as an "outcome unknown"
-// finding listing its leftovers.
+// Markdown renders run as a Markdown report laid out like a QA test
+// report: a title naming the run and a short header; a warning box, when
+// the run ended abnormally, pre-flight found problems or calls skipped TLS
+// verification; a table of every flow with its goal and verdict; the
+// findings; then a section per flow in run order, each giving what its
+// checks expected, what they got, and the evidence. Every item carries the
+// anchor of the event it renders, e<seq>, and ends citing it. A run with
+// no run_finished renders as incomplete, and each of its cleanups with no
+// recorded outcome as an "outcome unknown" finding listing its leftovers.
 //
 // Call payloads are trimmed: verbose says which result fields to leave
 // out, and the engine's timeout= and a check=True are dropped.
 func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose) []byte {
 	r := &markdown{index: newIndex(run), summarize: summarize, verbose: verbose, payloads: map[string]int64{}}
-	r.verdictLine()
+	r.title()
 	r.header()
-	if r.preflightFailed() {
-		r.preflight()
-	}
-	r.verdicts()
-	r.insecure()
+	r.warnings()
+	r.table()
 	r.findings()
 	for _, f := range r.flows {
 		r.flow(f)
 	}
-	if !r.preflightFailed() {
-		r.preflight()
+	for _, id := range r.unstarted() {
+		r.unstartedFlow(id)
 	}
+	r.p("<sub>Payloads are trimmed here; the full data is in %s.</sub>\n", code(evidence.EventsFile))
 	return []byte(r.b.String())
 }
 
@@ -64,48 +62,119 @@ type markdown struct {
 	payloads map[string]int64
 }
 
-// verdictLine writes the report's H1: how the run ended, when not
-// normally, then the non-zero count of each verdict.
-func (r *markdown) verdictLine() {
-	var parts []string
+// title writes the report's H1, naming the run.
+func (r *markdown) title() {
+	if r.started == nil {
+		r.p("# QA report\n\n")
+		return
+	}
+	r.p("# QA report: run %s\n\n", text(r.started.Payload.(*evidence.RunStartedData).RunID))
+}
+
+// warnings writes, in a warning box, how the run ended when not normally,
+// the pre-flight problems and any insecure TLS; or nothing when there is
+// none of these.
+func (r *markdown) warnings() {
+	before := r.b.String()
+	r.b.Reset()
 	switch {
 	case r.finished == nil:
-		parts = append(parts, "⛔ incomplete: no run_finished")
+		r.p("- ⛔ incomplete: no run_finished\n")
 	case r.preflightFailed():
-		parts = append(parts, "⛔ pre-flight failed")
+		r.p("- ⛔ pre-flight failed, so no flow ran\n")
 	default:
 		if fd := r.finished.Payload.(*evidence.RunFinishedData); fd.Outcome == evidence.OutcomeAborted {
-			parts = append(parts, "⛔ aborted: "+text(oneLine(fd.Reason)))
+			r.p("- ⛔ aborted: %s\n", text(oneLine(fd.Reason)))
 		}
 	}
-	counts := map[evidence.Verdict]int{}
+	for _, e := range r.problems {
+		r.problem(e, "")
+	}
+	r.insecure()
+	box := r.b.String()
+	r.b.Reset()
+	r.b.WriteString(before)
+	if box == "" {
+		return
+	}
+	r.p("> [!WARNING]\n")
+	for _, l := range strings.Split(strings.TrimSuffix(box, "\n"), "\n") {
+		r.p("%s\n", strings.TrimRight("> "+l, " "))
+	}
+	r.p("\n")
+}
+
+// verdictWord gives a flow's verdict as an icon and a word; "" is a flow
+// that did not finish.
+func verdictWord(v evidence.Verdict) string {
+	switch v {
+	case evidence.VerdictPass:
+		return "✅ pass"
+	case evidence.VerdictFail:
+		return "❌ fail"
+	case evidence.VerdictError:
+		return "⚠️ error"
+	case evidence.VerdictSkipped:
+		return "⏭️ skipped"
+	}
+	return "❔ unfinished"
+}
+
+// table writes a row per flow of the run: a link to its section, its goal
+// and its verdict.
+func (r *markdown) table() {
+	if len(r.flows) == 0 && len(r.unstarted()) == 0 {
+		return
+	}
+	r.p("| Flow | Goal | Verdict |\n|---|---|---|\n")
 	for _, f := range r.flows {
-		counts[f.verdict()]++
+		goal := "—"
+		if g := leadLine(f.description()); g != "" {
+			goal = text(cut(g))
+		}
+		r.p("| %s | %s | %s |\n", flowLink(f.id), goal, verdictWord(f.verdict()))
 	}
-	counts[evidence.VerdictSkipped] += len(r.unstarted())
-	for _, c := range []struct {
-		v    evidence.Verdict
-		icon string
-		word string
-	}{
-		{evidence.VerdictFail, "❌", "failed"},
-		{evidence.VerdictError, "⚠️", "error"},
-		{evidence.VerdictSkipped, "⏭️", "skipped"},
-		{evidence.VerdictPass, "✅", "passed"},
-		{"", "❔", "unfinished"},
-	} {
-		if n := counts[c.v]; n > 0 {
-			word := c.word
-			if c.v == evidence.VerdictError && n > 1 {
-				word = "errors"
-			}
-			parts = append(parts, fmt.Sprintf("%s %d %s", c.icon, n, word))
+	for _, id := range r.unstarted() {
+		r.p("| %s | — | %s |\n", flowLink(id), verdictWord(evidence.VerdictSkipped))
+	}
+	r.p("\n")
+}
+
+// leadLine gives the first non-blank line of s, trimmed.
+func leadLine(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return l
 		}
 	}
-	if len(parts) == 0 {
-		parts = append(parts, "no flow ran")
+	return ""
+}
+
+// docstring writes a flow's docstring in full as a quote, if it has one.
+func (r *markdown) docstring(f *flowEvents) {
+	d := strings.TrimSpace(f.description())
+	if d == "" {
+		return
 	}
-	r.p("# %s\n\n", strings.Join(parts, " · "))
+	for _, l := range strings.Split(d, "\n") {
+		if l = strings.TrimSpace(l); l == "" {
+			r.p(">\n")
+		} else {
+			r.p("> %s\n", text(l))
+		}
+	}
+	r.p("\n")
+}
+
+// unstartedFlow writes the section of a flow run_started names that never
+// started: skipped by a failed pre-flight, or not reached by an incomplete
+// run.
+func (r *markdown) unstartedFlow(id string) {
+	why := "not started, the run did not finish"
+	if r.preflightFailed() {
+		why = "pre-flight failed"
+	}
+	r.p("## %s%s — %s\n\nSkipped: %s\n\n", flowAnchor(id), text(id), verdictWord(evidence.VerdictSkipped), why)
 }
 
 func (r *markdown) p(format string, args ...any) {
@@ -152,7 +221,6 @@ func (r *markdown) header() {
 		}
 		r.p("Flows from: %s (%s)\n\n", code(rs.Git.Commit), where)
 	}
-	r.p("Payloads are trimmed here; the full data is in %s.\n\n", code(evidence.EventsFile))
 }
 
 // insecure notes each surface whose calls skipped TLS certificate
@@ -178,7 +246,7 @@ func (r *markdown) insecure() {
 	}
 	for _, s := range surfaces {
 		n := len(calls[s])
-		r.p("> **Insecure TLS:** surface %s skipped certificate verification on %d call%s, first %s.\n\n", code(s), n, plural(n), cite(calls[s][0]))
+		r.p("- **Insecure TLS:** surface %s skipped certificate verification on %d call%s, first %s.\n", code(s), n, plural(n), cite(calls[s][0]))
 	}
 }
 
@@ -191,12 +259,12 @@ func (r *markdown) findings() {
 	r.p("## Findings\n\n")
 	for _, e := range r.findingEvents {
 		fd := e.Payload.(*evidence.FindingData)
-		r.p("- %s%s: %s (%s)\n", anchor(e.Seq), flowLink(e.Flow), r.finding(fd), cite(e.Seq))
+		r.p("- ⚠️ %s%s: %s (%s)\n", anchor(e.Seq), flowLink(e.Flow), r.finding(fd), cite(e.Seq))
 		r.leftovers(fd.Leftovers)
 	}
 	for _, e := range unrecorded {
 		dr := e.Payload.(*evidence.DeferRegisteredData)
-		r.p("- %s: cleanup %s (registered %s) outcome unknown: %s\n", flowLink(e.Flow), r.cleanupCall(dr), cite(e.Seq), text(noOutcome))
+		r.p("- ⚠️ %s: cleanup %s (registered %s) outcome unknown: %s\n", flowLink(e.Flow), r.cleanupCall(dr), cite(e.Seq), text(noOutcome))
 		r.leftovers(r.unrecordedLeftovers(e))
 	}
 	r.p("\n")
@@ -257,33 +325,10 @@ func (r *markdown) cleanupCall(dr *evidence.DeferRegisteredData) string {
 	return code(dr.Name + "(" + strings.Join(args, ", ") + ")")
 }
 
-// preflight lists the pre-flight problems, if there are any.
-func (r *markdown) preflight() {
-	failed := r.preflightFailed()
-	if len(r.problems) == 0 && !failed {
-		return
-	}
-	r.p("## Pre-flight problems\n\n")
-	if failed {
-		r.p("Pre-flight failed, so no flow ran.\n\n")
-	}
-	for _, e := range r.problems {
-		r.problem(e, "")
-	}
-	r.p("\n")
-}
-
 var severityIcon = map[evidence.Severity]string{
 	evidence.SeverityError:   "❌",
 	evidence.SeverityWarning: "⚠️",
 	evidence.SeverityHint:    "💡",
-}
-
-var verdictIcon = map[evidence.Verdict]string{
-	evidence.VerdictPass:    "✅",
-	evidence.VerdictFail:    "❌",
-	evidence.VerdictError:   "⚠️",
-	evidence.VerdictSkipped: "⏭️",
 }
 
 // problem writes a problem as a list item, its message first and its
@@ -302,90 +347,6 @@ func (r *markdown) problem(e evidence.Event, indent string) {
 	if pd.Hint != "" {
 		r.p("%s  - hint: %s\n", indent, text(oneLine(pd.Hint)))
 	}
-}
-
-// verdicts lists the flows that failed, errored and were skipped, one
-// line each, linking to the flow's section and to what ended it.
-func (r *markdown) verdicts() {
-	var failed, errored, skipped, unfinished []string
-	var reasons []string
-	for _, f := range r.flows {
-		if f.finished == nil {
-			unfinished = append(unfinished, flowLink(f.id)+": no flow_finished")
-			continue
-		}
-		ff := f.finished.Payload.(*evidence.FlowFinishedData)
-		switch ff.Verdict {
-		case evidence.VerdictFail:
-			failed = append(failed, r.causeLine(f, ff))
-		case evidence.VerdictError:
-			errored = append(errored, r.causeLine(f, ff))
-		case evidence.VerdictSkipped:
-			skipped = append(skipped, fmt.Sprintf("%s: %s (%s)", flowLink(f.id), text(cut(oneLine(ff.Reason))), cite(f.finished.Seq)))
-			reasons = append(reasons, ff.Reason)
-		}
-	}
-	// A failed pre-flight starts no flow, and an incomplete run may not
-	// reach some; run_started names them all.
-	unstarted := r.unstarted()
-	notStarted := "not started, the run did not finish"
-	if r.preflightFailed() {
-		notStarted = "pre-flight failed"
-	}
-	for range unstarted {
-		reasons = append(reasons, notStarted)
-	}
-	r.list("Failed", failed)
-	r.list("Errors", errored)
-	r.list("Unfinished", unfinished)
-	n := len(reasons)
-	if n > 1 && len(slices.Compact(slices.Clone(reasons))) == 1 {
-		all := fmt.Sprintf("%d flows", n)
-		if n == len(r.flows)+len(unstarted) {
-			all = "All " + all
-		}
-		r.p("## Skipped\n\n%s skipped: %s\n\n", all, text(cut(oneLine(reasons[0]))))
-		return
-	}
-	for _, id := range unstarted {
-		skipped = append(skipped, text(id)+": "+notStarted)
-	}
-	r.list("Skipped", skipped)
-}
-
-// list writes a section of one-line items, unless it has none.
-func (r *markdown) list(title string, items []string) {
-	if len(items) == 0 {
-		return
-	}
-	r.p("## %s\n\n", title)
-	for _, it := range items {
-		r.p("- %s\n", it)
-	}
-	r.p("\n")
-}
-
-// causeLine gives what ended a flow that failed or errored, as one line:
-// a failed expectation phrased, or the flow's reason.
-func (r *markdown) causeLine(f *flowEvents, ff *evidence.FlowFinishedData) string {
-	cause := r.cause(f)
-	if cause != nil {
-		if ed, ok := cause.Payload.(*evidence.ExpectData); ok && ff.Verdict == evidence.VerdictFail {
-			return fmt.Sprintf("%s: %s — %s (%s)", flowLink(f.id), text(ed.Label), text(failedPhrase(ed)), cite(cause.Seq))
-		}
-	}
-	at := f.finished.Seq
-	if cause != nil {
-		at = cause.Seq
-		if cf, ok := cause.Payload.(*evidence.CallFinishedData); ok {
-			at = cf.Call
-		}
-	}
-	head := flowLink(f.id)
-	if ff.Kind != "" {
-		head += " (" + text(string(ff.Kind)) + ")"
-	}
-	return fmt.Sprintf("%s: %s (%s)", head, text(cut(oneLine(ff.Reason))), cite(at))
 }
 
 // phrase is how a report reads a matcher: what holds when it matches,
@@ -416,20 +377,6 @@ func phraseOf(d *evidence.ExpectData) (holds, expected string) {
 	default:
 		return ph.holds, ph.expected
 	}
-}
-
-// failedPhrase gives how a failed expectation failed, e.g.
-// "expected ≥ 1000000, got 100", or "differs at N paths" for one with a
-// diff.
-func failedPhrase(d *evidence.ExpectData) string {
-	if n := len(d.Paths) + d.PathsOmitted; n > 0 {
-		return fmt.Sprintf("differs at %d path%s", n, plural(n))
-	}
-	_, want := phraseOf(d)
-	if want != "" {
-		want += " "
-	}
-	return fmt.Sprintf("expected %s%s, got %s", want, short(compact(d.Expected)), short(compact(d.Actual)))
 }
 
 // short cuts a value to 80 characters for a one-line phrase.
@@ -527,60 +474,35 @@ func failing(us []unit, cause *evidence.Event) int {
 	return -1
 }
 
+// flow writes a flow's section: its verdict and docstring, what its
+// checks expected and what they got, then the evidence, closed when the
+// flow passed.
 func (r *markdown) flow(f *flowEvents) {
 	v := f.verdict()
-	icon := verdictIcon[v]
-	if f.finished == nil {
-		icon = "❔"
-	}
+	r.p("## %s%s — %s\n\n", flowAnchor(f.id), text(f.id), verdictWord(v))
+	r.docstring(f)
 	us, cleanup := units(f)
-	steps := 0
-	for _, u := range us {
-		if u.kind == unitStep {
-			steps++
-		}
-	}
-	head := fmt.Sprintf("## %s%s %s", flowAnchor(f.id), icon, text(f.id))
-	var dur []string
-	if f.finished != nil && f.finished.DurationMS != nil && v != evidence.VerdictSkipped {
-		dur = append(dur, duration(*f.finished.DurationMS))
-	}
-	if v == evidence.VerdictPass {
-		dur = append(dur, fmt.Sprintf("%d step%s", steps, plural(steps)))
-	}
-	if len(dur) > 0 {
-		head += " — " + strings.Join(dur, ", ")
-	}
-	r.p("%s\n\n", head)
-	description := ""
-	if f.started != nil {
-		if d := f.started.Payload.(*evidence.FlowStartedData).Description; d != "" {
-			description = "> " + text(oneLine(d)) + "\n\n"
-		}
-	}
-	switch v {
-	case evidence.VerdictPass:
-		cleanupOK := r.cleanupOK(cleanup)
-		r.p("<details>\n<summary>Steps</summary>\n\n%s", description)
-		for _, u := range us {
-			r.unit(u, false)
-		}
-		if cleanupOK {
-			r.cleanup(cleanup)
-		}
-		r.blank()
-		r.p("</details>\n\n")
-		if !cleanupOK {
-			r.cleanup(cleanup)
-		}
-		return
-	case evidence.VerdictSkipped:
+	if v == evidence.VerdictSkipped {
 		ff := f.finished.Payload.(*evidence.FlowFinishedData)
-		r.p("%s%sSkipped: %s (%s)\n\n", description, anchor(f.finished.Seq), text(oneLine(ff.Reason)), cite(f.finished.Seq))
+		r.p("%sSkipped: %s (%s)\n\n", anchor(f.finished.Seq), text(oneLine(ff.Reason)), cite(f.finished.Seq))
 		r.cleanup(cleanup)
 		return
 	}
-	r.p("%s", description)
+	r.results(f, us)
+	if len(us) == 0 && len(cleanup) == 0 {
+		return
+	}
+	if v == evidence.VerdictPass {
+		r.p("<details>\n<summary>Evidence</summary>\n\n")
+		for _, u := range us {
+			r.unit(u, false)
+		}
+		r.cleanup(cleanup)
+		r.blank()
+		r.p("</details>\n\n")
+		return
+	}
+	r.p("**Evidence**\n\n")
 	cause := r.cause(f)
 	at := failing(us, cause)
 	var passed []unit
@@ -606,6 +528,227 @@ func (r *markdown) flow(f *flowEvents) {
 		r.reason(f)
 	}
 	r.cleanup(cleanup)
+}
+
+// checks gives a flow's checks in run order: its expectations and polls
+// in setup and verify, leaving out those made inside a poll's attempts.
+func checks(f *flowEvents) []evidence.Event {
+	var out []evidence.Event
+	for _, e := range f.events {
+		if e.Phase == "" || e.Attempt > 0 {
+			continue
+		}
+		if e.Type == evidence.Expect || e.Type == evidence.PollStarted {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// results writes the Expected result list, one item per check, and the
+// Actual result list in the same numbering, ended by what stopped a flow
+// that errored or did not finish; then the steps not reached.
+func (r *markdown) results(f *flowEvents, us []unit) {
+	cs := checks(f)
+	r.p("**Expected result**\n\n")
+	if len(cs) == 0 {
+		r.p("_No checks._\n\n")
+	}
+	for i, c := range cs {
+		r.p("%d. %s\n", i+1, r.expected(c))
+	}
+	r.blank()
+	r.p("**Actual result**\n\n")
+	n := 0
+	item := func() (prefix, indent string) {
+		n++
+		prefix = fmt.Sprintf("%d. ", n)
+		return prefix, strings.Repeat(" ", len(prefix))
+	}
+	failed := false
+	for _, c := range cs {
+		prefix, indent := item()
+		if !r.actual(f, c, prefix, indent) {
+			failed = true
+		}
+	}
+	switch v := f.verdict(); {
+	case v == evidence.VerdictError, v == evidence.VerdictFail && !failed:
+		prefix, indent := item()
+		r.stopped(f, prefix, indent)
+	case v == "":
+		prefix, _ := item()
+		r.p("%s❔ unfinished: no flow_finished\n", prefix)
+	}
+	if n == 0 {
+		r.p("_No checks._\n")
+	}
+	r.blank()
+	var skipped []string
+	for _, u := range us {
+		if u.kind == unitNotReached {
+			skipped = append(skipped, fmt.Sprintf("Step: %s (%s)", text(oneLine(u.start.Step)), cite(u.start.Seq)))
+		}
+	}
+	if len(skipped) > 0 {
+		r.p("Not reached: %s\n\n", strings.Join(skipped, ", "))
+	}
+}
+
+// expected words what a check expects: an expectation as its label and
+// matcher phrase, or, without a label, its phrase and where it is; a poll
+// as what it waits for.
+func (r *markdown) expected(c evidence.Event) string {
+	switch d := c.Payload.(type) {
+	case *evidence.ExpectData:
+		holds, _ := phraseOf(d)
+		phrase := text(holds) + " " + text(short(compact(d.Expected)))
+		if d.Label != "" {
+			return text(d.Label) + ": " + phrase
+		}
+		if loc := expectLocation(d); loc != "" {
+			return phrase + " at " + code(loc)
+		}
+		return phrase
+	case *evidence.PollStartedData:
+		s := fmt.Sprintf("poll every %s for up to %s matches", text(d.Interval), text(d.Timeout))
+		if !d.Check {
+			s += " (check=False)"
+		}
+		return s
+	}
+	return text(string(c.Type))
+}
+
+// expectLocation gives where an expectation is, file:line, or "".
+func expectLocation(d *evidence.ExpectData) string {
+	if d.File == "" || d.Line <= 0 {
+		return d.File
+	}
+	return fmt.Sprintf("%s:%d", d.File, d.Line)
+}
+
+// checkName names an expectation in its actual result: its label, or
+// where it is.
+func checkName(d *evidence.ExpectData) string {
+	if d.Label != "" {
+		return text(d.Label)
+	}
+	if loc := expectLocation(d); loc != "" {
+		return code(loc)
+	}
+	return text(matcher(d))
+}
+
+// actual writes what a check got as a list item starting with prefix,
+// with what explains a failure nested under it by indent; it says whether
+// the check passed.
+func (r *markdown) actual(f *flowEvents, c evidence.Event, prefix, indent string) bool {
+	switch d := c.Payload.(type) {
+	case *evidence.ExpectData:
+		if d.OK {
+			r.p("%s✅ %s: %s (%s)\n", prefix, checkName(d), text(short(compact(d.Actual))), cite(c.Seq))
+			return true
+		}
+		_, want := phraseOf(d)
+		if want != "" {
+			want += " "
+		}
+		want += short(compact(d.Expected))
+		r.p("%s❌ %s: got %s (expected %s) (%s)\n", prefix, checkName(d), text(short(compact(d.Actual))), text(want), cite(c.Seq))
+		for _, path := range d.Paths {
+			r.p("%s- %s\n", indent, text(oneLine(path)))
+		}
+		if d.PathsOmitted > 0 {
+			r.p("%s- … and %d more path%s\n", indent, d.PathsOmitted, plural(d.PathsOmitted))
+		}
+		r.p("\n")
+		for _, l := range strings.Split(strings.TrimSuffix(block("json", pretty(d.Actual)), "\n"), "\n") {
+			r.p("%s%s\n", indent, l)
+		}
+		r.p("\n")
+		if fin := f.producer(c.Seq); fin != nil {
+			r.culpritCall(fin, indent)
+		}
+		return false
+	case *evidence.PollStartedData:
+		var pf *evidence.PollFinishedData
+		for _, e := range f.events {
+			if isPollEnd(e, c.Seq) {
+				pf = e.Payload.(*evidence.PollFinishedData)
+				break
+			}
+		}
+		switch {
+		case pf == nil:
+			r.p("%s❔ poll: did not finish (%s)\n", prefix, cite(c.Seq))
+			return true
+		case pf.Outcome == evidence.PollMatched:
+			r.p("%s✅ poll: matched on attempt %d", prefix, pf.Attempts)
+			if pf.Value != "" {
+				r.p(", %s", code(pf.Value))
+			}
+			r.p(" (%s)\n", cite(c.Seq))
+			return true
+		}
+		icon := "❌"
+		if !d.Check && pf.Outcome == evidence.PollExhausted {
+			icon = "➖"
+		}
+		r.p("%s%s poll: %s after %d attempt%s", prefix, icon, pf.Outcome, pf.Attempts, plural(pf.Attempts))
+		if pf.Value != "" {
+			r.p(", last value %s", code(pf.Value))
+		}
+		if pf.Error != "" {
+			r.p(": %s", text(oneLine(pf.Error)))
+		}
+		r.p(" (%s)\n", cite(c.Seq))
+		return icon != "❌"
+	}
+	return true
+}
+
+// stopped writes what ended a flow that errored, or failed with no failed
+// check, as a list item, with the call that failed nested under it.
+func (r *markdown) stopped(f *flowEvents, prefix, indent string) {
+	ff := f.finished.Payload.(*evidence.FlowFinishedData)
+	cause := r.cause(f)
+	at := f.finished.Seq
+	var call *evidence.Event
+	if cause != nil {
+		at = cause.Seq
+		if cf, ok := cause.Payload.(*evidence.CallFinishedData); ok {
+			at, call = cf.Call, cause
+		}
+	}
+	head := "❌ fail"
+	if ff.Verdict == evidence.VerdictError {
+		head = "⚠️ error"
+		if ff.Kind != "" {
+			head += " (" + text(string(ff.Kind)) + ")"
+		}
+	}
+	r.p("%s%s: %s (%s)\n", prefix, head, text(oneLine(ff.Reason)), cite(at))
+	if call != nil {
+		r.culpritCall(call, indent)
+	}
+}
+
+// culpritCall writes, nested by indent, the call a call_finished ends:
+// its one-line summary, cited, and its payload collapsed.
+func (r *markdown) culpritCall(fin *evidence.Event, indent string) {
+	cf := fin.Payload.(*evidence.CallFinishedData)
+	start, ok := r.events[cf.Call]
+	if !ok {
+		return
+	}
+	cs, ok := start.Payload.(*evidence.CallStartedData)
+	if !ok {
+		return
+	}
+	v := r.viewCall(start, cs)
+	r.p("%s- %s (%s)\n", indent, v.line, cite(start.Seq))
+	r.details(indent+"  ", "payload", v.body)
 }
 
 // reason writes, on the unit where a flow stopped, its reason in full,
@@ -637,16 +780,6 @@ func passedTitle(us []unit) string {
 		return "Setup and " + n + " passed"
 	}
 	return n + " passed"
-}
-
-// cleanupOK says whether every cleanup went ok.
-func (r *markdown) cleanupOK(events []evidence.Event) bool {
-	for _, e := range events {
-		if cf, ok := e.Payload.(*evidence.CleanupFinishedData); ok && cf.Outcome != evidence.CleanupOK {
-			return false
-		}
-	}
-	return true
 }
 
 // unit writes one unit of a flow's section under its heading; stopped
@@ -874,14 +1007,23 @@ func (r *markdown) expect(d *evidence.ExpectData, head, end, indent string) {
 	r.details(indent+"  ", "actual", block("json", pretty(d.Actual)))
 }
 
-// call writes a call as one line, its payload collapsed under it, or a
-// reference to the first call with the same payload.
-func (r *markdown) call(e evidence.Event, cs *evidence.CallStartedData, head, indent string) {
+// callView is a call as a report shows it: one line with its outcome,
+// the call_finished that ends it, and its trimmed payload, with the key
+// that tells calls with the same payload apart.
+type callView struct {
+	line string
+	fin  *evidence.Event
+	body string
+	key  string
+}
+
+// viewCall gives how the report shows the call e starts.
+func (r *markdown) viewCall(e evidence.Event, cs *evidence.CallStartedData) callView {
 	var cf *evidence.CallFinishedData
-	var fin evidence.Event
+	var v callView
 	for _, x := range r.after(e) {
 		if d, ok := x.Payload.(*evidence.CallFinishedData); ok && d.Call == e.Seq {
-			cf, fin = d, x
+			cf, v.fin = d, &x
 			break
 		}
 	}
@@ -905,13 +1047,9 @@ func (r *markdown) call(e evidence.Event, cs *evidence.CallStartedData, head, in
 	case cf.Error != "":
 		icon, line = "❌", line+": "+text(oneLine(cf.Error))
 	}
-	r.p("%s%s %s", head, icon, line)
-	finAnchor := ""
-	if cf != nil {
-		if fin.DurationMS != nil {
-			r.p(" — %s", duration(*fin.DurationMS))
-		}
-		finAnchor = anchor(fin.Seq)
+	v.line = icon + " " + line
+	if v.fin != nil && v.fin.DurationMS != nil {
+		v.line += " — " + duration(*v.fin.DurationMS)
 	}
 	payload := map[string]any{"args": trimArgs(cs.Args)}
 	var jsonText string
@@ -926,18 +1064,30 @@ func (r *markdown) call(e evidence.Event, cs *evidence.CallStartedData, head, in
 			payload["error"] = cf.Error
 		}
 	}
-	key := compact([]any{cs.Surface, cs.Type, cs.Primitive, payload, jsonText})
-	if first, seen := r.payloads[key]; seen {
+	v.key = compact([]any{cs.Surface, cs.Type, cs.Primitive, payload, jsonText})
+	v.body = block("json", pretty(payload))
+	if jsonText != "" {
+		v.body += "\n" + code("text") + ":\n\n" + block("json", jsonText)
+	}
+	return v
+}
+
+// call writes a call as one line, its payload collapsed under it, or a
+// reference to the first call with the same payload.
+func (r *markdown) call(e evidence.Event, cs *evidence.CallStartedData, head, indent string) {
+	v := r.viewCall(e, cs)
+	r.p("%s%s", head, v.line)
+	finAnchor := ""
+	if v.fin != nil {
+		finAnchor = anchor(v.fin.Seq)
+	}
+	if first, seen := r.payloads[v.key]; seen {
 		r.p(", same as %s (%s%s)\n", cite(first), finAnchor, cite(e.Seq))
 		return
 	}
-	r.payloads[key] = e.Seq
+	r.payloads[v.key] = e.Seq
 	r.p(" (%s%s)\n", finAnchor, cite(e.Seq))
-	body := block("json", pretty(payload))
-	if jsonText != "" {
-		body += "\n" + code("text") + ":\n\n" + block("json", jsonText)
-	}
-	r.details(indent+"  ", "payload", body)
+	r.details(indent+"  ", "payload", v.body)
 }
 
 // trimArgs gives a call's args without the engine's timeout=, and

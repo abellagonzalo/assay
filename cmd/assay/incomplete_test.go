@@ -75,7 +75,7 @@ func TestSigkillMidFlowLeavesEvidenceThatRendersAsIncomplete(t *testing.T) {
 		t.Fatalf("report exited %d: %s", r.code, r.stderr)
 	}
 	got := readReport(t, dir)
-	if !strings.HasPrefix(got, "# ⛔ incomplete: no run_finished") {
+	if !strings.Contains(got, "> [!WARNING]\n> - ⛔ incomplete: no run_finished\n") {
 		t.Errorf("report does not mark the run incomplete:\n%s", got)
 	}
 	findings := got[strings.Index(got, "## Findings"):strings.Index(got, "## <a id=\"flow-")]

@@ -36,6 +36,14 @@ type flowEvents struct {
 	events   []evidence.Event
 }
 
+// description gives the flow's docstring, or "" when it has none.
+func (f *flowEvents) description() string {
+	if f.started == nil {
+		return ""
+	}
+	return f.started.Payload.(*evidence.FlowStartedData).Description
+}
+
 // verdict gives the flow's verdict, or "" when it did not finish.
 func (f *flowEvents) verdict() evidence.Verdict {
 	if f.finished == nil {
@@ -223,6 +231,23 @@ func (x *index) failure(f *flowEvents, ff *evidence.FlowFinishedData, cause *evi
 	return at, body
 }
 
+// producer gives the call_finished of the call that produced the value
+// the expectation at seq judged: the last one before it outside a poll's
+// attempts; or nil.
+func (f *flowEvents) producer(seq int64) *evidence.Event {
+	var out *evidence.Event
+	for i := range f.events {
+		e := &f.events[i]
+		if e.Seq >= seq {
+			break
+		}
+		if _, ok := e.Payload.(*evidence.CallFinishedData); ok && e.Attempt == 0 {
+			out = e
+		}
+	}
+	return out
+}
+
 // Culprit gives the events that ended a flow that did not pass: the
 // failed expectation, or nil when something else ended it, and the call
 // that produced the value it judged, or that failed, as its call_started
@@ -239,16 +264,7 @@ func Culprit(run *evidence.Run, flow string) (expect, start, finish *evidence.Ev
 		}
 		if _, ok := cause.Payload.(*evidence.ExpectData); ok {
 			expect = cause
-			// The producing call is the last one before the expectation.
-			for i := range f.events {
-				e := &f.events[i]
-				if e.Seq >= cause.Seq {
-					break
-				}
-				if _, ok := e.Payload.(*evidence.CallFinishedData); ok && e.Attempt == 0 {
-					finish = e
-				}
-			}
+			finish = f.producer(cause.Seq)
 		} else if _, ok := cause.Payload.(*evidence.CallFinishedData); ok {
 			finish = cause
 		}
