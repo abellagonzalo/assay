@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/abellagonzalo/assay"
+	"github.com/abellagonzalo/assay/internal/teleport/teleporttest"
 )
 
 // PostgresEnvVar names a DSN of a Postgres server the SQL tests may create
@@ -31,6 +32,7 @@ var pg struct {
 }
 
 func TestMain(m *testing.M) {
+	teleporttest.Main()
 	// Tests pick their environment themselves, never from the shell.
 	os.Unsetenv(assay.EnvVar)
 	code := m.Run()

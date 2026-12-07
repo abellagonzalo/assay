@@ -121,11 +121,15 @@ const (
 	SecretTooShort   Code = "secret_too_short"
 
 	// Transports: tunnels, opened by pre-flight.
-	K8sConfig      Code = "k8s_config"
-	K8sCredentials Code = "k8s_credentials"
-	K8sForbidden   Code = "k8s_forbidden"
-	K8sTarget      Code = "k8s_target"
-	K8sTunnel      Code = "k8s_tunnel"
+	K8sConfig        Code = "k8s_config"
+	K8sCredentials   Code = "k8s_credentials"
+	K8sForbidden     Code = "k8s_forbidden"
+	K8sTarget        Code = "k8s_target"
+	K8sTunnel        Code = "k8s_tunnel"
+	TeleportTsh      Code = "teleport_tsh"
+	TeleportSession  Code = "teleport_session"
+	TeleportDatabase Code = "teleport_database"
+	TeleportTunnel   Code = "teleport_tunnel"
 
 	// Reachability, checked by pre-flight.
 	SurfaceUnreachable Code = "surface_unreachable"
@@ -232,6 +236,10 @@ var Registry = []Info{
 	{K8sForbidden, e, "the cluster user may not get services, list pods, or get and create pods/portforward in the via's namespace"},
 	{K8sTarget, e, "a via's target does not exist, has no Ready pod, or does not expose the port"},
 	{K8sTunnel, e, "the cluster cannot be reached, or a port-forward does not come up"},
+	{TeleportTsh, e, "a Teleport tunnel needs tsh, which is not on PATH"},
+	{TeleportSession, e, "a Teleport tunnel needs a valid session: tsh status fails, or the session has expired"},
+	{TeleportDatabase, e, "tsh db ls does not list the via's service, or the database does not allow its db_user"},
+	{TeleportTunnel, e, "tsh proxy db exits, or does not accept connections within 15s"},
 	{SurfaceUnreachable, e, "a surface the selected flows use could not be opened, or did not answer its reachability check"},
 	{CatalogStale, w, "the committed .assay/CATALOG.md differs from what assay catalog would write now, so it misleads authors about what the repo offers"},
 	{ImplicitStep, w, "verify does work before its first ctx.step"},

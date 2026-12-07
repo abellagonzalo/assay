@@ -383,22 +383,39 @@ func findRun(ref string, opts []assay.Option) (string, error) {
 }
 
 // interruptible gives a context that the first SIGINT, or a SIGTERM,
-// cancels, which interrupts the run. Once it is cancelled, SIGINT gets its
-// default handling back, so that a second one kills the process at once.
+// cancels, which interrupts the run. A second SIGINT kills the tunnels'
+// processes, which would outlive assay, and then assay itself, at once, by
+// SIGINT's default handling.
 func interruptible() (context.Context, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sigs := make(chan os.Signal, 1)
+	stop := make(chan struct{})
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		select {
 		case <-sigs:
-			signal.Reset(os.Interrupt)
 			cancel()
-		case <-ctx.Done():
+		case <-stop:
+			return
+		}
+		for {
+			select {
+			case sig := <-sigs:
+				if sig != os.Interrupt {
+					continue
+				}
+				assay.KillTunnels()
+				signal.Reset(os.Interrupt)
+				_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+				return
+			case <-stop:
+				return
+			}
 		}
 	}()
 	return ctx, func() {
 		signal.Stop(sigs)
+		close(stop)
 		cancel()
 	}
 }

@@ -89,10 +89,9 @@ func (t Target) String() string {
 // plugin waiting on a browser or a stuck API server cannot hang a run.
 var StepTimeout = 30 * time.Second
 
-// Tunnel is an open port-forward: Addr is its local address,
-// 127.0.0.1:<port>.
+// Tunnel is an open port-forward.
 type Tunnel struct {
-	Addr string
+	addr string
 
 	target Target
 	cancel context.CancelFunc
@@ -101,6 +100,9 @@ type Tunnel struct {
 	closed atomic.Bool
 	once   sync.Once
 }
+
+// Addr is the tunnel's local address, 127.0.0.1:<port>.
+func (t *Tunnel) Addr() string { return t.addr }
 
 // Close tears the tunnel down and waits for it to stop listening.
 func (t *Tunnel) Close() error {
@@ -435,7 +437,7 @@ func forward(ctx context.Context, cfg *rest.Config, client *kubernetes.Clientset
 		_ = t.Close()
 		return nil, fail(KindTunnel, "port-forward to %s: no local port: %v", target, err)
 	}
-	t.Addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(ports[0].Local)))
+	t.addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(ports[0].Local)))
 	return t, nil
 }
 

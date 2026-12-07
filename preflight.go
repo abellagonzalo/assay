@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.starlark.net/syntax"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/abellagonzalo/assay/internal/record"
 	"github.com/abellagonzalo/assay/internal/redact"
 	"github.com/abellagonzalo/assay/internal/secret"
+	"github.com/abellagonzalo/assay/internal/teleport"
 	"github.com/abellagonzalo/assay/surface"
 )
 
@@ -36,8 +38,19 @@ type preflightResult struct {
 	skips map[string]string
 	// tunnels are the tunnels check 6 opened, and interp interpolates
 	// with the run's resolved references.
-	tunnels map[string]*k8s.Tunnel
+	tunnels map[string]tunnel
 	interp  func(string) (string, error)
+}
+
+// tunnel is an open tunnel of any kind: Addr is its local address, which
+// takes the place of {endpoint}.
+type tunnel interface {
+	Addr() string
+	// Close tears the tunnel down.
+	Close() error
+	// Dropped says why the tunnel stopped other than by Close, waiting up
+	// to wait for it to; it is nil while the tunnel is up.
+	Dropped(wait time.Duration) error
 }
 
 // preflight makes the checks a run makes before any flow starts, in
@@ -69,7 +82,7 @@ type preflightResult struct {
 // what preflight opened, whatever the problems. A flow file that cannot
 // be read is a problem that ends the checks.
 func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env string, envProblem *Problem, ids, all []string) *preflightResult {
-	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}, skips: map[string]string{}, tunnels: map[string]*k8s.Tunnel{}}
+	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}, skips: map[string]string{}, tunnels: map[string]tunnel{}}
 	pf.problems = append(pf.problems, p.configProblems()...)
 	if p.cfgBroken {
 		return pf
@@ -183,19 +196,17 @@ func (p *Project) transports(ctx context.Context, env string, used []string, pf 
 		if ctx.Err() != nil {
 			return nil
 		}
-		kind, target, _ := config.SplitTarget(b.Via.Target)
-		to := k8s.Target{Context: b.Via.Context, Namespace: b.Via.Namespace, Kind: kind, Name: target, Port: b.Via.Port}
-		tunnel, err := k8s.Open(ctx, to)
-		if err != nil {
+		tunnel, pr := p.openTunnel(ctx, env, name, b.Via)
+		if tunnel == nil {
 			pf.failed[name] = true
 			if ctx.Err() != nil {
 				return nil
 			}
-			problems = append(problems, tunnelProblem(p.configFile(), env, name, to, err))
+			problems = append(problems, *pr)
 			continue
 		}
 		pf.tunnels[name] = tunnel
-		cfg, err := b.Resolve(pf.interp, tunnel.Addr)
+		cfg, err := b.Resolve(pf.interp, tunnel.Addr())
 		if err != nil {
 			// The references resolved in check 4; what fails now is
 			// the binding, which the address made invalid.
@@ -206,6 +217,54 @@ func (p *Project) transports(ctx context.Context, env string, used []string, pf 
 		pf.resolved[name] = cfg
 	}
 	return problems
+}
+
+// openTunnel opens the tunnel via names for surface name, bound in env,
+// with the opener of via's kind. It gives the problem instead when the
+// tunnel does not open.
+func (p *Project) openTunnel(ctx context.Context, env, name string, via *config.Via) (tunnel, *Problem) {
+	switch {
+	case via.K8sPortForward != nil:
+		pf := via.K8sPortForward
+		kind, target, _ := config.SplitTarget(pf.Target)
+		to := k8s.Target{Context: pf.Context, Namespace: pf.Namespace, Kind: kind, Name: target, Port: pf.Port}
+		t, err := k8s.Open(ctx, to)
+		if err != nil {
+			pr := tunnelProblem(p.configFile(), env, name, to, err)
+			return nil, &pr
+		}
+		return t, nil
+	case via.TeleportDB != nil:
+		db := via.TeleportDB
+		to := teleport.Target{Service: db.Service, DBUser: db.DBUser, DBName: db.DBName, Proxy: db.Proxy, Cluster: db.Cluster}
+		t, err := teleport.Open(ctx, to)
+		if err != nil {
+			pr := teleportProblem(p.configFile(), env, name, to, err)
+			return nil, &pr
+		}
+		return t, nil
+	}
+	panic("via of no kind")
+}
+
+// teleportProblem gives the problem for surface name's Teleport tunnel to
+// target, bound in env in the config file, that did not open.
+func teleportProblem(file, env, name string, target teleport.Target, err error) Problem {
+	escape := "; or open a tunnel yourself (tsh proxy db --tunnel) and bind the surface to its localhost address without via"
+	code, hint := problem.TeleportTunnel, "check that tsh proxy db --tunnel works from here, with the same flags"+escape
+	var te *teleport.Error
+	if errors.As(err, &te) {
+		switch te.Kind {
+		case teleport.KindTsh:
+			code, hint = problem.TeleportTsh, "install tsh (Teleport's client) and put it on PATH"+escape
+		case teleport.KindSession:
+			code, hint = problem.TeleportSession, "run `tsh login` first"
+		case teleport.KindDatabase:
+			code, hint = problem.TeleportDatabase, fmt.Sprintf("check the service and db_user of environments.%s.%s.via against tsh db ls", env, name)
+		}
+	}
+	return problem.New(code, file, syntax.Position{},
+		fmt.Sprintf("surface %q: Teleport tunnel to %s: %v", name, target, err), hint)
 }
 
 // tunnelProblem gives the problem for surface name's tunnel to target,
@@ -335,6 +394,14 @@ func (pf *preflightResult) close() {
 	for _, t := range pf.tunnels {
 		_ = t.Close()
 	}
+}
+
+// KillTunnels kills, at once, every tunnel that runs as a process of its
+// own, such as a Teleport tunnel's tsh, for a process about to exit
+// without closing them: those processes would outlive it. In-process
+// tunnels end with the process anyway.
+func KillTunnels() {
+	teleport.KillAll()
 }
 
 // catalogProblems gives a warning when a committed Catalog is stale. A

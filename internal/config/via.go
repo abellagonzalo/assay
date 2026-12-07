@@ -15,17 +15,37 @@ import (
 // address of the tunnel its via opens.
 const Placeholder = "{endpoint}"
 
-// ViaK8sPortForward is the one kind of tunnel via names.
-const ViaK8sPortForward = "k8s-port-forward"
+// The kinds of tunnel via names.
+const (
+	ViaK8sPortForward = "k8s-port-forward"
+	ViaTeleportDB     = "teleport-db"
+)
 
-// Via is a binding's tunnel: a Kubernetes port-forward to Port of Target,
-// such as svc/orders-db or pod/orders-db-0, in Namespace. Context, if
-// set, picks the kubeconfig context; otherwise the current one is used.
+// Via is a binding's tunnel. Exactly one of its kinds is set.
 type Via struct {
+	K8sPortForward *K8sPortForward
+	TeleportDB     *TeleportDB
+}
+
+// K8sPortForward is a Kubernetes port-forward to Port of Target, such as
+// svc/orders-db or pod/orders-db-0, in Namespace. Context, if set, picks
+// the kubeconfig context; otherwise the current one is used.
+type K8sPortForward struct {
 	Context   string
 	Namespace string
 	Target    string
 	Port      int
+}
+
+// TeleportDB is a Teleport database tunnel to the database Service as
+// DBUser, through tsh proxy db --tunnel. DBName, Proxy and Cluster, if
+// set, pick the database name, the Teleport proxy and the cluster.
+type TeleportDB struct {
+	Service string
+	DBUser  string
+	DBName  string
+	Proxy   string
+	Cluster string
 }
 
 // EndpointKeys gives the config keys of t's endpoint fields: those tagged
@@ -45,62 +65,115 @@ func EndpointKeys(t *surface.Type) []string {
 	return keys
 }
 
-// parseVia reads a binding's via: { k8s-port-forward: { context?,
-// namespace, target, port } }, which takes literal values only.
+// parseVia reads a binding's via, which names one kind of tunnel and
+// takes literal values only: { k8s-port-forward: { context?, namespace,
+// target, port } } or { teleport-db: { service, db_user, db_name?,
+// proxy?, cluster? } }.
 func parseVia(raw any) (*Via, error) {
+	want := fmt.Errorf("want { %s: { namespace, target, port } } or { %s: { service, db_user } }, got %v", ViaK8sPortForward, ViaTeleportDB, raw)
 	m, ok := raw.(map[string]any)
-	if !ok || len(m) != 1 || m[ViaK8sPortForward] == nil {
-		return nil, fmt.Errorf("want { %s: { namespace, target, port } }, got %v", ViaK8sPortForward, raw)
+	if !ok || len(m) != 1 {
+		return nil, want
 	}
-	pf, ok := m[ViaK8sPortForward].(map[string]any)
+	var kind string
+	var body any
+	for kind, body = range m {
+	}
+	if kind != ViaK8sPortForward && kind != ViaTeleportDB {
+		return nil, want
+	}
+	fields, ok := body.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%s: want a mapping, got %v", ViaK8sPortForward, m[ViaK8sPortForward])
+		return nil, fmt.Errorf("%s: want a mapping, got %v", kind, body)
 	}
-	v := &Via{}
-	var errs []error
-	str := func(key string, to *string, required bool) {
-		raw, present := pf[key]
-		s, ok := raw.(string)
-		switch {
-		case !present && required:
-			errs = append(errs, fmt.Errorf("%s is required", key))
-		case !present:
-		case !ok || s == "":
-			errs = append(errs, fmt.Errorf("%s: want a non-empty string, got %v", key, raw))
-		case strings.Contains(s, "${"):
-			errs = append(errs, fmt.Errorf("%s: via takes literal values, not ${…} references", key))
-		default:
-			*to = s
-		}
+	via := &Via{}
+	var err error
+	if kind == ViaK8sPortForward {
+		via.K8sPortForward, err = parseK8sPortForward(fields)
+	} else {
+		via.TeleportDB, err = parseTeleportDB(fields)
 	}
-	str("context", &v.Context, false)
-	str("namespace", &v.Namespace, true)
-	str("target", &v.Target, true)
-	if v.Target != "" {
-		if _, _, err := SplitTarget(v.Target); err != nil {
-			errs = append(errs, fmt.Errorf("target: %w", err))
-		}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", kind, err)
 	}
-	switch port, ok := pf["port"].(int); {
-	case pf["port"] == nil:
-		errs = append(errs, errors.New("port is required"))
-	case !ok || port < 1 || port > 65535:
-		errs = append(errs, fmt.Errorf("port: want a port number from 1 to 65535, got %v", pf["port"]))
+	return via, nil
+}
+
+// viaFields reads the fields of one kind of via, whose keys are known.
+type viaFields struct {
+	m     map[string]any
+	known []string
+	errs  []error
+}
+
+// str reads key into to, if present; required says whether it must be.
+func (f *viaFields) str(key string, to *string, required bool) {
+	raw, present := f.m[key]
+	s, ok := raw.(string)
+	switch {
+	case !present && required:
+		f.errs = append(f.errs, fmt.Errorf("%s is required", key))
+	case !present:
+	case !ok || s == "":
+		f.errs = append(f.errs, fmt.Errorf("%s: want a non-empty string, got %v", key, raw))
+	case strings.Contains(s, "${"):
+		f.errs = append(f.errs, fmt.Errorf("%s: via takes literal values, not ${…} references", key))
 	default:
-		v.Port = port
+		*to = s
 	}
+}
+
+// err gives every problem found, unknown keys included.
+func (f *viaFields) err() error {
 	var unknown []string
-	for k := range pf {
-		if !slices.Contains([]string{"context", "namespace", "target", "port"}, k) {
+	for k := range f.m {
+		if !slices.Contains(f.known, k) {
 			unknown = append(unknown, k)
 		}
 	}
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
-		errs = append(errs, fmt.Errorf("unknown keys %s; known keys are context, namespace, port, target", strings.Join(unknown, ", ")))
+		known := slices.Sorted(slices.Values(f.known))
+		f.errs = append(f.errs, fmt.Errorf("unknown keys %s; known keys are %s", strings.Join(unknown, ", "), strings.Join(known, ", ")))
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("%s: %w", ViaK8sPortForward, err)
+	return errors.Join(f.errs...)
+}
+
+func parseK8sPortForward(m map[string]any) (*K8sPortForward, error) {
+	v := &K8sPortForward{}
+	f := &viaFields{m: m, known: []string{"context", "namespace", "target", "port"}}
+	f.str("context", &v.Context, false)
+	f.str("namespace", &v.Namespace, true)
+	f.str("target", &v.Target, true)
+	if v.Target != "" {
+		if _, _, err := SplitTarget(v.Target); err != nil {
+			f.errs = append(f.errs, fmt.Errorf("target: %w", err))
+		}
+	}
+	switch port, ok := m["port"].(int); {
+	case m["port"] == nil:
+		f.errs = append(f.errs, errors.New("port is required"))
+	case !ok || port < 1 || port > 65535:
+		f.errs = append(f.errs, fmt.Errorf("port: want a port number from 1 to 65535, got %v", m["port"]))
+	default:
+		v.Port = port
+	}
+	if err := f.err(); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func parseTeleportDB(m map[string]any) (*TeleportDB, error) {
+	v := &TeleportDB{}
+	f := &viaFields{m: m, known: []string{"service", "db_user", "db_name", "proxy", "cluster"}}
+	f.str("service", &v.Service, true)
+	f.str("db_user", &v.DBUser, true)
+	f.str("db_name", &v.DBName, false)
+	f.str("proxy", &v.Proxy, false)
+	f.str("cluster", &v.Cluster, false)
+	if err := f.err(); err != nil {
+		return nil, err
 	}
 	return v, nil
 }
@@ -155,7 +228,7 @@ func checkPlaceholder(t *surface.Type, fields map[string]any, via bool) error {
 	case !via && len(holding) > 0:
 		return &placeholderError{
 			msg:  fmt.Sprintf("%s holds %s, but via is not set, so nothing gives it a value", strings.Join(holding, " and "), Placeholder),
-			hint: "set via: { " + ViaK8sPortForward + ": { namespace, target, port } }, or write the address itself",
+			hint: "set via: { " + ViaK8sPortForward + ": { namespace, target, port } } or via: { " + ViaTeleportDB + ": { service, db_user } }, or write the address itself",
 		}
 	}
 	return nil

@@ -275,3 +275,14 @@ func TestSurfaceTypesWithAnEndpointFieldDocumentViaAndTheTunnelEscapeHatch(t *te
 		t.Errorf("the terminal section documents via, which a terminal binding cannot take")
 	}
 }
+
+func TestSurfaceTypesWithAnEndpointFieldDocumentTheTeleportTunnel(t *testing.T) {
+	for _, section := range []string{"http", "sql"} {
+		got := reference(t, section)
+		for _, want := range []string{"Reaching it through Teleport", "teleport-db", "db_user", "teleport_tsh", "teleport_session", "teleport_database", "teleport_tunnel", "tsh login", "tsh proxy db --tunnel", "expires mid-run"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the %s section does not mention %q", section, want)
+			}
+		}
+	}
+}

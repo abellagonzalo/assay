@@ -7,11 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/abellagonzalo/assay/internal/teleport/teleporttest"
 )
 
 var binary string
 
 func TestMain(m *testing.M) {
+	teleporttest.Main()
 	dir, err := os.MkdirTemp("", "assay-bin-")
 	if err != nil {
 		panic(err)
