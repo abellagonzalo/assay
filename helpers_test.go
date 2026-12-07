@@ -206,13 +206,13 @@ def verify(ctx):
 	for _, s := range started.Sources {
 		files[s.File] = s.SHA256
 	}
-	if len(files[".assay/helpers/customer.star"]) != 64 {
+	if len(files["helpers/customer.star"]) != 64 {
 		t.Errorf("sources = %v, want a sha256 for the loaded helper", started.Sources)
 	}
-	if _, ok := files[".assay/helpers/unused.star"]; ok {
+	if _, ok := files["helpers/unused.star"]; ok {
 		t.Errorf("sources = %v, want no helper that no flow loads", started.Sources)
 	}
-	if len(files[".assay/flows/f.star"]) != 64 {
+	if len(files["flows/f.star"]) != 64 {
 		t.Errorf("sources = %v, want the flow too", started.Sources)
 	}
 }

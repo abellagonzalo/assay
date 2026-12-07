@@ -68,6 +68,14 @@ _Avoid_: Validation, dry run, health check
 One coded, located issue the engine reports so that the author or a human can fix it, whether found before a run or while running a flow.
 _Avoid_: Error, diagnostic, lint message
 
+**Project**:
+The directory that holds a repo's assay config, flows, helpers, resources, Catalog and runs: `.assay/`, found by walking up from the working directory and committed with the repo, or a private project.
+_Avoid_: Workspace, suite
+
+**Private project**:
+A project kept in the clone's git directory (`.git/assay/`) instead of the working tree, so that only its owner sees it, git never tracks it and every worktree of the clone shares it. A repo has a project or a private project, never both.
+_Avoid_: Local project, personal config
+
 **Helper**:
 A reviewed, reusable Starlark function in `.assay/helpers/` that performs setup or teardown outside the system under test (e.g. creating a staging customer).
 _Avoid_: Fixture, util, library

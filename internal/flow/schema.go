@@ -968,14 +968,14 @@ func (c *checker) checkEnv(env *Env, surfaces []param, uses []primitiveUse) {
 		if !env.Secret(s.name) {
 			c.add(problem.UnsetSecret, s.pos,
 				fmt.Sprintf("secret %s is not set in environment %s, so a run there skips this flow", s.name, env.Name),
-				fmt.Sprintf("set it under secrets: or environments.%s.secrets in .assay/config.yaml, if the flow should run there", env.Name))
+				fmt.Sprintf("set it under secrets: or environments.%s.secrets in config.yaml, if the flow should run there", env.Name))
 		}
 	}
 	for _, s := range surfaces {
 		if _, ok := env.Binding(s.name); !ok {
 			c.add(problem.UnboundSurface, s.pos,
 				fmt.Sprintf("surface %s is not bound in environment %s, so a run there skips this flow", s.name, env.Name),
-				fmt.Sprintf("bind %s under environments.%s in .assay/config.yaml, if the flow should run there", s.name, env.Name))
+				fmt.Sprintf("bind %s under environments.%s in config.yaml, if the flow should run there", s.name, env.Name))
 		}
 	}
 	for _, u := range uses {

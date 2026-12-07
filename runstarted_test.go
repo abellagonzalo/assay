@@ -77,7 +77,7 @@ func TestRunStartedRecordsWhatItTakesToReproduceTheRun(t *testing.T) {
 	if !slices.Equal(types, []string{"http", "sql", "terminal"}) {
 		t.Errorf("surface types = %q, want the registered ones, sorted", types)
 	}
-	want := []evidence.Source{{File: ".assay/flows/a.star", SHA256: hex.EncodeToString(sum[:])}}
+	want := []evidence.Source{{File: "flows/a.star", SHA256: hex.EncodeToString(sum[:])}}
 	if !slices.Equal(got.Sources, want) {
 		t.Errorf("sources = %+v, want %+v: each flow the run loads, with its sha256", got.Sources, want)
 	}

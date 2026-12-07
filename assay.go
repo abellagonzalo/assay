@@ -120,8 +120,13 @@ func surfaceTypesOf(opts []Option) ([]*surface.Type, error) {
 	return out, nil
 }
 
-// ErrNoProject is returned by Open when no .assay/ directory is found.
+// ErrNoProject is returned by Open when it finds neither an .assay/
+// directory nor a private project.
 var ErrNoProject = errors.New("no " + DirName + " directory found")
+
+// ErrTwoProjects is returned by Open when a repo has both an .assay/
+// directory and a private project.
+var ErrTwoProjects = errors.New("two assay projects")
 
 // ErrUsage is wrapped by every error that means the caller asked for
 // something malformed or impossible, such as a selection that matches no
@@ -155,8 +160,10 @@ const runIDTime = "20060102-150405"
 
 // Project is an assay project: a repo with a valid .assay/ directory.
 type Project struct {
-	root string // the directory that holds .assay/
-	dir  string // .assay/ itself
+	// root is the directory that holds .assay/ or, for a private project,
+	// the top of the worktree it was opened from.
+	root string
+	dir  string // the project directory: .assay/ or the private one
 	cfg  *config.Config
 	// cfgProblems are the problems in the config file; cfgBroken says the
 	// file could not be read as a config at all, and cfg is empty.
@@ -166,9 +173,12 @@ type Project struct {
 	types []*surface.Type
 }
 
-// Open finds the .assay/ directory in dir or its nearest ancestor that has
-// one, as git does, and loads its config. A config with problems still
-// opens: Check and the pre-flight of every Run report them.
+// Open finds the project for dir and loads its config: the .assay/
+// directory in dir or its nearest ancestor that has one, as git does, or
+// else the private project of the git repo that holds dir, kept in the
+// repo's git common directory so that every worktree shares it. A repo
+// with both is refused. A config with problems still opens: Check and the
+// pre-flight of every Run report them.
 //
 // Options register custom surface types; see WithSurfaceTypes.
 func Open(dir string, opts ...Option) (*Project, error) {
@@ -180,23 +190,56 @@ func Open(dir string, opts ...Option) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	for d := abs; ; d = filepath.Dir(d) {
-		if info, err := os.Stat(filepath.Join(d, DirName)); err == nil && info.IsDir() {
-			cfg, problems := config.Load(filepath.Join(d, DirName), types)
-			p := &Project{root: d, dir: filepath.Join(d, DirName), cfg: cfg, cfgProblems: problems, types: types}
-			if cfg == nil {
-				p.cfg, p.cfgBroken = &config.Config{}, true
-			}
-			return p, nil
+	root, dirPath := "", ""
+	if shared, ok := findShared(abs); ok {
+		root, dirPath = filepath.Dir(shared), shared
+	}
+	g, private, inGit := privateDir(abs)
+	if inGit && isDir(private) {
+		if dirPath != "" {
+			return nil, fmt.Errorf("%w: %s and the private project %s; move or delete one", ErrTwoProjects, dirPath, private)
+		}
+		root, dirPath = g.top, private
+	}
+	if dirPath == "" {
+		hint := `run "assay init" (shared)`
+		if inGit {
+			hint += ` or "assay init --private" (just for you)`
+		}
+		return nil, fmt.Errorf("%w in %s or any parent directory, nor a private project; %s", ErrNoProject, abs, hint)
+	}
+	layout := flow.Layout{Root: root, Dir: dirPath}
+	cfg, problems := config.Load(dirPath, layout.Label(dirPath), types)
+	p := &Project{root: root, dir: dirPath, cfg: cfg, cfgProblems: problems, types: types}
+	if cfg == nil {
+		p.cfg, p.cfgBroken = &config.Config{}, true
+	}
+	return p, nil
+}
+
+// findShared gives the .assay/ directory in dir or its nearest ancestor
+// that has one.
+func findShared(dir string) (string, bool) {
+	for d := dir; ; d = filepath.Dir(d) {
+		if isDir(filepath.Join(d, DirName)) {
+			return filepath.Join(d, DirName), true
 		}
 		if filepath.Dir(d) == d {
-			return nil, fmt.Errorf("%w in %s or any parent directory", ErrNoProject, abs)
+			return "", false
 		}
 	}
 }
 
-// Root returns the directory that holds the project's .assay/ directory.
+// Root returns the directory that holds the project's .assay/ directory,
+// or, for a private project, the top of the worktree it was opened from.
 func (p *Project) Root() string { return p.root }
+
+// Dir returns the project directory: .assay/ or the private one.
+func (p *Project) Dir() string { return p.dir }
+
+// Private says whether the project is a private one, kept in the repo's git
+// directory rather than in .assay/.
+func (p *Project) Private() bool { return filepath.Base(p.dir) != DirName }
 
 // Select gives the ids of the flows that selectors and tags pick, sorted.
 // A selector is a flow id ("checkout/pay"), the path of a flow file or of a
@@ -233,7 +276,7 @@ func (p *Project) Select(selectors, tags []string) ([]string, Problems, error) {
 		candidates := ids
 		ids = nil
 		for _, id := range candidates {
-			flowTags, found, err := flow.ReadTags(p.root, p.flowPath(id))
+			flowTags, found, err := flow.ReadTags(p.layout(), p.flowPath(id))
 			if err != nil {
 				return nil, nil, err
 			}
@@ -589,7 +632,7 @@ func (p *Project) environment(opt string) (string, *Problem) {
 		return "", &pr
 	}
 	if _, ok := p.cfg.Environments[env]; !ok {
-		hint := "add it under environments: in .assay/config.yaml; no environment is configured yet"
+		hint := "add it under environments: in " + p.configFile() + "; no environment is configured yet"
 		if known != "" {
 			hint = "environments are " + known
 		}
@@ -663,7 +706,7 @@ func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow,
 				},
 			}
 		} else {
-			hint := "add it under environments: in .assay/config.yaml; no environment is configured yet"
+			hint := "add it under environments: in " + p.configFile() + "; no environment is configured yet"
 			if len(p.cfg.Environments) > 0 {
 				hint = "environments are " + strings.Join(slices.Sorted(maps.Keys(p.cfg.Environments)), ", ")
 			}
@@ -672,7 +715,7 @@ func (p *Project) checkFlows(ids, all []string, env string) (flows []*flow.Flow,
 		}
 	}
 	for _, id := range ids {
-		f, declared, found, err := flow.Load(id, p.root, p.flowPath(id), surfaces)
+		f, declared, found, err := flow.Load(id, p.layout(), p.flowPath(id), surfaces)
 		if err != nil {
 			return nil, flow.Uses{}, nil, err
 		}
@@ -728,8 +771,11 @@ const (
 )
 
 func (p *Project) configFile() string {
-	return filepath.ToSlash(filepath.Join(DirName, config.FileName))
+	return p.layout().Label(filepath.Join(p.dir, config.FileName))
 }
+
+// layout gives where the project's files are, for the flow package.
+func (p *Project) layout() flow.Layout { return flow.Layout{Root: p.root, Dir: p.dir} }
 
 // flowcodeCollisions gives a problem for each flow among ids whose
 // flowcode another flow among all shares, so that the uids it mints would
@@ -747,7 +793,7 @@ func (p *Project) flowcodeCollisions(all, ids []string) Problems {
 			if other == id {
 				continue
 			}
-			file := filepath.ToSlash(filepath.Join(DirName, "flows", id+".star"))
+			file := p.layout().Label(p.flowPath(id))
 			out = append(out, problem.New(problem.FlowcodeCollision, file, syntax.Position{},
 				fmt.Sprintf("flows %s and %s share flowcode %s, so a leftover uid would not say which flow made it", id, other, code),
 				"rename one of the flow files"))

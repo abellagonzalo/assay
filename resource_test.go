@@ -166,8 +166,8 @@ func TestAResourcePathKnownOnlyAtRunTimeIsRejectedWhenItLeavesResources(t *testi
 
 	v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
 
-	if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor || !strings.Contains(v.Reason, "leaves .assay/resources") {
-		t.Errorf("verdict %q kind %q (%s), want error/author saying the path leaves .assay/resources", v.Verdict, v.Kind, v.Reason)
+	if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor || !strings.Contains(v.Reason, "leaves resources/") {
+		t.Errorf("verdict %q kind %q (%s), want error/author saying the path leaves resources/", v.Verdict, v.Kind, v.Reason)
 	}
 	if len(*got) != 0 {
 		t.Errorf("server got %d requests, want none", len(*got))

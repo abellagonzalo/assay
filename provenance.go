@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -80,7 +79,7 @@ func surfaceTypeRecords(types []*surface.Type) []evidence.SurfaceType {
 	return out
 }
 
-// sources gives the files of the flows ids, relative to the repo root,
+// sources gives the files of the flows ids, relative to the project directory,
 // with their sha256. A flow that cannot be read is left out; pre-flight
 // reports it.
 func (p *Project) sources(ids []string) []evidence.Source {
@@ -90,14 +89,10 @@ func (p *Project) sources(ids []string) []evidence.Source {
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(p.root, p.flowPath(id))
-		if err != nil {
-			continue
-		}
 		sum := sha256.Sum256(data)
-		out = append(out, evidence.Source{File: filepath.ToSlash(rel), SHA256: hex.EncodeToString(sum[:])})
+		out = append(out, evidence.Source{File: p.layout().Source(p.flowPath(id)), SHA256: hex.EncodeToString(sum[:])})
 		// The helpers it loads follow, once each however many flows load them.
-		for _, h := range flow.HelperSources(p.root, p.flowPath(id)) {
+		for _, h := range flow.HelperSources(p.layout(), p.flowPath(id)) {
 			if !slices.Contains(out, h) {
 				out = append(out, h)
 			}

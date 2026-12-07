@@ -242,8 +242,10 @@ const (
 // config file is missing, either is not YAML, or the version is missing or
 // unknown. Otherwise it holds everything that is valid, leaving out the
 // surfaces and bindings with problems.
-func Load(assayDir string, types []*surface.Type) (*Config, []evidence.ProblemData) {
-	l := &loader{dir: filepath.Base(assayDir)}
+//
+// label is assayDir as problems cite it, such as ".assay".
+func Load(assayDir, label string, types []*surface.Type) (*Config, []evidence.ProblemData) {
+	l := &loader{dir: label}
 	base, ok := l.read(assayDir, FileName, true)
 	if !ok {
 		return nil, l.problems
@@ -488,7 +490,7 @@ func secretEntry(raw any) (value, desc string, err error) {
 
 // loader collects the problems of loading the config files.
 type loader struct {
-	dir      string // the base name of the .assay/ directory
+	dir      string // the project directory as problems cite it
 	problems []evidence.ProblemData
 }
 

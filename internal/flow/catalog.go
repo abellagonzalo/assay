@@ -31,11 +31,11 @@ type HelperModule struct {
 	Unparsed bool
 }
 
-// Helpers lists the helper files in the repo at root, sorted by module,
+// Helpers lists the helper files in the project directory dir, sorted by module,
 // with the public functions each defines. It reads the files only: it
 // does not check them. A symlink is not a helper.
-func Helpers(root string) ([]HelperModule, error) {
-	dir := filepath.Join(root, filepath.FromSlash(helpersDir))
+func Helpers(projectDir string) ([]HelperModule, error) {
+	dir := Layout{Dir: projectDir}.helpersDir()
 	var out []HelperModule
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

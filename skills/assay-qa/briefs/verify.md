@@ -4,7 +4,7 @@ You check that a finished run proves what the ticket asked. You judge; you never
 
 You get: the run id, the flow paths, the ticket's acceptance criteria and the discrepancy table.
 
-Evidence: `assay run --json` output for the run, `assay show e<seq>` for one cited event, and the run directory under `.assay/runs/<run id>`.
+Evidence: `assay run --json` output for the run, `assay show e<seq>` for one cited event, and the run directory under `<project dir>/runs/<run id>` (`assay dir` prints the project dir).
 
 ## Check
 

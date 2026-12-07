@@ -58,7 +58,7 @@ func (p *Project) Catalog() ([]byte, error) {
 	if p.cfgBroken {
 		return nil, errors.New("the config cannot be read, so there is no Catalog to generate: run assay check")
 	}
-	helpers, err := flow.Helpers(p.root)
+	helpers, err := flow.Helpers(p.dir)
 	if err != nil {
 		return nil, fmt.Errorf("reading helpers: %w", err)
 	}
@@ -192,13 +192,23 @@ func (p *Project) catalogResources() ([]catalogResource, error) {
 	return out, err
 }
 
-// CatalogRelPath is the Catalog's path relative to the repo root, with
-// forward slashes.
-var CatalogRelPath = filepath.ToSlash(filepath.Join(DirName, CatalogFile))
+// CatalogLocation gives the Catalog's path as problems cite files: relative to
+// the project root, with forward slashes, when it is under the root, and
+// absolute otherwise.
+func (p *Project) CatalogLocation() string { return p.layout().Label(p.catalogPath()) }
+
+// catalogHint says how to refresh a stale Catalog: a private project has
+// nothing to commit.
+func (p *Project) catalogHint() string {
+	if p.Private() {
+		return "run assay catalog"
+	}
+	return "run assay catalog and commit the result"
+}
 
 func (p *Project) catalogPath() string { return filepath.Join(p.dir, CatalogFile) }
 
-// WriteCatalog writes the Catalog to .assay/CATALOG.md.
+// WriteCatalog writes the Catalog to CATALOG.md in the project directory.
 func (p *Project) WriteCatalog() error {
 	data, err := p.Catalog()
 	if err != nil {

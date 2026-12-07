@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -46,10 +45,11 @@ const dataParam = "data"
 type Flow struct {
 	ID   string
 	Path string
-	// File is Path relative to the repo root, as problems cite it.
+	// File is Path as problems cite it; see Layout.Label.
 	File string
-	// root is the repo root, which resource paths resolve against.
-	root        string
+	// layout is where the project's files are, which helper and resource
+	// paths resolve against.
+	layout      Layout
 	Description string
 	// Timeout is the flow timeout its header sets, or 0 when it sets none.
 	Timeout time.Duration
@@ -82,8 +82,8 @@ type Uses struct {
 	Surfaces, Secrets []string
 }
 
-// Load parses and compiles the flow file at path, in the repo at root,
-// and checks it statically, against the surfaces and secrets config
+// Load parses and compiles the flow file at path, in the project laid out
+// as l, and checks it statically, against the surfaces and secrets config
 // declares and, if surfaces.Env is set, an environment's bindings and
 // secrets. It collects every problem it finds instead of stopping at the
 // first. The flow is nil when any problem blocks it from running. The
@@ -91,17 +91,13 @@ type Uses struct {
 // declared secrets it reads, even when the flow is blocked, so a run can
 // still check they resolve and are reachable; there are none for a flow
 // that does not parse. The error is for a file that cannot be read.
-func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.ProblemData, error) {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return nil, Uses{}, nil, err
-	}
-	file := filepath.ToSlash(rel)
+func Load(id string, l Layout, path string, surfaces Surfaces) (*Flow, Uses, []evidence.ProblemData, error) {
+	file := l.Label(path)
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, Uses{}, nil, err
 	}
-	// Positions print relative to the repo root, as problems cite files.
+	// Positions print as problems cite files.
 	tree, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
 		return nil, Uses{}, parseProblems(file, src, err), nil
@@ -136,12 +132,12 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 			} else {
 				c.add(problem.UndeclaredSurface, p.pos,
 					fmt.Sprintf("phase parameter %q names no surface declared in config", p.name),
-					"declare it under surfaces: in .assay/config.yaml, or use one of the declared surfaces")
+					"declare it under surfaces: in config.yaml, or use one of the declared surfaces")
 			}
 		}
 	}
-	c.checkResources(root, tree)
-	loader := newHelperLoader(root)
+	c.checkResources(l, tree)
+	loader := newHelperLoader(l)
 	loader.checkLoads(c, tree)
 	secretDeclared := surfaces.Secret
 	if secretDeclared == nil {
@@ -162,7 +158,7 @@ func Load(id, root, path string, surfaces Surfaces) (*Flow, Uses, []evidence.Pro
 	if c.blocking() {
 		return nil, uses, c.problems, nil
 	}
-	return &Flow{ID: id, Path: path, File: file, root: root, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: uses.Surfaces, Secrets: uses.Secrets,
+	return &Flow{ID: id, Path: path, File: file, layout: l, Description: desc, Timeout: h.timeout, Tags: h.tags, Surfaces: uses.Surfaces, Secrets: uses.Secrets,
 		setupParams: names(setup), verifyParams: names(verify), steps: stepCalls(tree, verifyPhase), helpers: loader.set, prog: prog}, uses, c.problems, nil
 }
 
@@ -298,7 +294,7 @@ type Result struct {
 // value of each secret in fl.Secrets. The flow's uids and random choices
 // derive from runID.
 func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, surfaces map[string]*Surface, secrets map[string]string) Result {
-	st := &state{ctx: ctx, rec: rec, root: fl.root, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets, modules: map[string]starlark.StringDict{}}
+	st := &state{ctx: ctx, rec: rec, layout: fl.layout, file: fl.File, identity: newIdentity(runID, fl.ID), secrets: secrets, modules: map[string]starlark.StringDict{}}
 	// A call's redact= keys extend the Recorder's Redactor for the rest of
 	// the flow, cleanups included; the next flow starts with the run's.
 	runRedactor := rec.Redactor
@@ -486,8 +482,8 @@ type state struct {
 	modules map[string]starlark.StringDict
 	ctx     context.Context
 	rec     *record.Recorder
-	file    string // the flow file, relative to the repo root
-	root    string // the repo root
+	file    string // the flow file, as problems cite it
+	layout  Layout // where the project's files are
 	// identity mints the flow's uids and makes its random choices.
 	identity *identity
 	// secrets are the values of the secrets the flow reads.

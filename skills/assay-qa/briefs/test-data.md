@@ -15,7 +15,7 @@ Credentials come from environment variables the user already exported. Never pri
 ## Rules
 
 - Read only. Use the repo's read-only access where it exists. If the only access can write, say so in the report and run reads only.
-- `assay catalog`, `assay reference` and reading `.assay/config.yaml` are fine for learning surfaces, secret names and bindings.
+- `assay catalog`, `assay reference` and reading `<project dir>/config.yaml` (`assay dir` prints the project dir) are fine for learning surfaces, secret names and bindings.
 - Mask PII (emails, names, tokens, addresses) in everything you return, and list the columns you masked.
 
 ## Report

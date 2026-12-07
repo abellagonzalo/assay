@@ -33,7 +33,7 @@ func (c *checker) lint(tree *syntax.File) {
 					"hosts belong in the environment's binding: set base_url (HTTP) or dsn (SQL) there, and pass a path from the flow")
 			case looksLikeSecret(s):
 				c.add(problem.SecretLiteral, n.TokenPos, "this string looks like a secret",
-					`declare the secret under secrets: in .assay/config.yaml and read it with ctx.secret("name"); a literal ends up in the repo`)
+					`declare the secret under secrets: in config.yaml and read it with ctx.secret("name"); a literal ends up in the repo`)
 			}
 		case *syntax.IfStmt:
 			if comparison(n.Cond) {

@@ -93,7 +93,7 @@ func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env strin
 	flows, used, problems, err := p.checkFlows(ids, all, env)
 	if err != nil {
 		pf.problems = append(pf.problems, problem.New(problem.FlowUnreadable, "", syntax.Position{}, err.Error(),
-			"check that the flow files under .assay/flows/ can be read"))
+			"check that the flow files under "+p.layout().Label(p.flowsDir())+"/ can be read"))
 		return pf
 	}
 	pf.flows = flows
@@ -410,8 +410,8 @@ func (p *Project) catalogProblems() Problems {
 	if state, err := p.CatalogState(); err != nil || state != CatalogStale {
 		return nil
 	}
-	file := CatalogRelPath
+	file := p.CatalogLocation()
 	return Problems{problem.New(problem.CatalogStale, file, syntax.Position{},
 		file+" is out of date: it differs from what the config, helpers and resources now offer",
-		"run assay catalog and commit the result")}
+		p.catalogHint())}
 }

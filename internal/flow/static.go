@@ -116,7 +116,7 @@ func (c *checker) checkCtxLiterals(f *syntax.File, declared func(string) bool) {
 						switch {
 						case !declared(name):
 							c.add(problem.UnknownSecret, lit.TokenPos, fmt.Sprintf("no secret %q is declared in config", name),
-								"declare it under secrets: in .assay/config.yaml, or name one of the declared secrets")
+								"declare it under secrets: in config.yaml, or name one of the declared secrets")
 						case !slices.ContainsFunc(c.secrets, func(p param) bool { return p.name == name }):
 							c.secrets = append(c.secrets, param{name, lit.TokenPos})
 						}

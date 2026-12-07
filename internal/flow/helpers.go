@@ -17,20 +17,16 @@ import (
 	"github.com/abellagonzalo/assay/internal/problem"
 )
 
-// helpersPrefix starts the target of every load a flow may make, and
-// helpersDir is where, relative to the repo root, such a target resolves.
-const (
-	helpersPrefix = "@helpers/"
-	helpersDir    = ".assay/helpers"
-)
+// helpersPrefix starts the target of every load a flow may make; such a
+// target resolves under the project's helpers/.
+const helpersPrefix = "@helpers/"
 
 // helper is a helper module a flow loads, directly or through another
 // helper, parsed and compiled.
 type helper struct {
 	// module is the load target, such as "@helpers/customers.star".
 	module string
-	// file is the module's file relative to the repo root, as problems
-	// cite it.
+	// file is the module's file as problems cite it; see Layout.Label.
 	file string
 	sha  string
 	prog *starlark.Program
@@ -47,10 +43,10 @@ type helperSet struct {
 }
 
 // HelperSources gives the helpers the flow file at path loads, directly or
-// through other helpers, in the repo at root: each file relative to the
-// repo root with its sha256. It reads only what parses and exists, leaving
-// to Load the problems with the rest.
-func HelperSources(root, path string) []evidence.Source {
+// through other helpers, in the project laid out as l: each file relative
+// to the project directory with its sha256. It reads only what parses and
+// exists, leaving to Load the problems with the rest.
+func HelperSources(l Layout, path string) []evidence.Source {
 	var out []evidence.Source
 	seen := map[string]bool{}
 	var walk func(file string)
@@ -64,18 +60,18 @@ func HelperSources(root, path string) []evidence.Source {
 			return
 		}
 		for _, ld := range loadStmts(tree) {
-			rel, why := resolveHelper(ld.ModuleName())
-			if why != "" || seen[rel] {
+			rest, why := resolveHelper(ld.ModuleName())
+			if why != "" || seen[rest] {
 				continue
 			}
-			seen[rel] = true
-			abs := filepath.Join(root, filepath.FromSlash(rel))
+			seen[rest] = true
+			abs, _ := l.helperFile(rest)
 			data, err := os.ReadFile(abs)
 			if err != nil {
 				continue
 			}
 			sum := sha256.Sum256(data)
-			out = append(out, evidence.Source{File: rel, SHA256: hex.EncodeToString(sum[:])})
+			out = append(out, evidence.Source{File: l.Source(abs), SHA256: hex.EncodeToString(sum[:])})
 			walk(abs)
 		}
 	}
@@ -85,8 +81,8 @@ func HelperSources(root, path string) []evidence.Source {
 
 // helperLoader finds, parses and checks the helpers a flow loads.
 type helperLoader struct {
-	root string
-	set  *helperSet
+	layout Layout
+	set    *helperSet
 	// bad holds the modules that could not be loaded, whose problems are
 	// already reported.
 	bad map[string]bool
@@ -94,14 +90,15 @@ type helperLoader struct {
 	stack []string
 }
 
-// newHelperLoader gives a loader for the helpers of flows in the repo at root.
-func newHelperLoader(root string) *helperLoader {
-	return &helperLoader{root: root, set: &helperSet{byModule: map[string]*helper{}}, bad: map[string]bool{}}
+// newHelperLoader gives a loader for the helpers of flows in the project
+// laid out as l.
+func newHelperLoader(l Layout) *helperLoader {
+	return &helperLoader{layout: l, set: &helperSet{byModule: map[string]*helper{}}, bad: map[string]bool{}}
 }
 
 // resolveHelper maps a load target to the helper file it names, relative to
-// the repo root, or says why it names none under .assay/helpers/.
-func resolveHelper(module string) (file, why string) {
+// the project's helpers/, or says why it names none there.
+func resolveHelper(module string) (rest, why string) {
 	rest, ok := strings.CutPrefix(module, helpersPrefix)
 	if !ok {
 		return "", fmt.Sprintf("load target %q does not start with %s", module, helpersPrefix)
@@ -111,13 +108,13 @@ func resolveHelper(module string) (file, why string) {
 	}
 	for _, seg := range strings.Split(rest, "/") {
 		if seg == ".." {
-			return "", fmt.Sprintf("load target %q leaves %s", module, helpersDir)
+			return "", fmt.Sprintf("load target %q leaves helpers/", module)
 		}
 	}
 	if path.Clean(rest) != rest || !strings.HasSuffix(rest, ".star") {
 		return "", fmt.Sprintf("load target %q is not a clean path to a .star file", module)
 	}
-	return helpersDir + "/" + rest, ""
+	return rest, ""
 }
 
 // checkLoads checks the load statements at the top of tree, which is file's,
@@ -127,10 +124,10 @@ func (l *helperLoader) checkLoads(c *checker, tree *syntax.File) {
 	for _, ld := range loadStmts(tree) {
 		module := ld.ModuleName()
 		pos := ld.Module.TokenPos
-		file, why := resolveHelper(module)
+		rest, why := resolveHelper(module)
 		if why != "" {
 			c.add(problem.HelperPath, pos, why,
-				`load helpers as load("@helpers/<file>.star", "name"), a path under `+helpersDir+`/`)
+				`load helpers as load("@helpers/<file>.star", "name"), a path under the project's helpers/`)
 			continue
 		}
 		if slices.Contains(l.stack, module) {
@@ -139,7 +136,7 @@ func (l *helperLoader) checkLoads(c *checker, tree *syntax.File) {
 				"move what they share into a third helper")
 			continue
 		}
-		h := l.get(c, module, file, pos)
+		h := l.get(c, module, rest, pos)
 		if h == nil {
 			continue
 		}
@@ -160,21 +157,22 @@ func (l *helperLoader) checkLoads(c *checker, tree *syntax.File) {
 
 // get gives the helper module names, loading it on first use, or nil, after
 // reporting to c why it cannot be loaded.
-func (l *helperLoader) get(c *checker, module, file string, pos syntax.Position) *helper {
+func (l *helperLoader) get(c *checker, module, rest string, pos syntax.Position) *helper {
 	if h := l.set.byModule[module]; h != nil {
 		return h
 	}
 	if l.bad[module] {
 		return nil
 	}
-	src, err := os.ReadFile(filepath.Join(l.root, filepath.FromSlash(file)))
+	abs, file := l.layout.helperFile(rest)
+	src, err := os.ReadFile(abs)
 	if err != nil {
 		l.bad[module] = true
 		c.add(problem.HelperMissing, pos, fmt.Sprintf("helper %s does not exist: no file %s", module, file),
 			"create the file, or fix the name in load()")
 		return nil
 	}
-	// Positions print relative to the repo root, as problems cite files.
+	// Positions print as problems cite files.
 	tree, err := fileOptions.Parse(file, src, 0)
 	if err != nil {
 		l.bad[module] = true
@@ -187,7 +185,7 @@ func (l *helperLoader) get(c *checker, module, file string, pos syntax.Position)
 	l.stack = l.stack[:len(l.stack)-1]
 	hc.checkRecursion(tree)
 	hc.checkHelperDocstrings(tree)
-	hc.checkResources(l.root, tree)
+	hc.checkResources(l.layout, tree)
 	hc.lint(tree)
 	prog, err := starlark.FileProgram(tree, predeclared.Has)
 	if err != nil {
@@ -332,5 +330,5 @@ func inHelper(thread *starlark.Thread) bool {
 	if thread.CallStackDepth() < 2 {
 		return false
 	}
-	return strings.HasPrefix(thread.CallFrame(1).Pos.Filename(), helpersDir+"/")
+	return stateOf(thread).layout.inHelpers(thread.CallFrame(1).Pos.Filename())
 }

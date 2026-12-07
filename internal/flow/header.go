@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -196,17 +195,13 @@ func headerBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark.T
 	return starlark.None, nil
 }
 
-// ReadTags reads the tags the header of the flow file at path, in the repo
-// at root, declares, for selection, without checking the rest of the flow.
+// ReadTags reads the tags the header of the flow file at path, in the
+// project laid out as l, declares, for selection, without checking the rest of the flow.
 // When the header cannot be read, because the file does not parse or the
 // header has a mistake, it gives the problems that say why instead. The
 // error is for a file that cannot be read.
-func ReadTags(root, path string) ([]string, []evidence.ProblemData, error) {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return nil, nil, err
-	}
-	file := filepath.ToSlash(rel)
+func ReadTags(l Layout, path string) ([]string, []evidence.ProblemData, error) {
+	file := l.Label(path)
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err

@@ -44,7 +44,8 @@ type Type struct {
 type Binding struct {
 	// Surface is the surface's name in config, e.g. "shell".
 	Surface string
-	// Root is the repo root, the directory holding .assay/.
+	// Root is the repo root: the directory holding .assay/ or, for a
+	// private project, the top of the worktree the run started in.
 	Root string
 	// Config is the decoded config, a value of the Type's Config struct type.
 	Config any

@@ -8,7 +8,9 @@ disable-model-invocation: true
 
 Turn a ticket into approved, evidence-backed **flows** run against an **environment**. The code is the source of truth; the ticket is the claim to check.
 
-Vocabulary (flow, surface, environment, helper, secret, verdict) is defined in the assay repo's `GLOSSARY.md`; flows use `assay reference` for syntax. Run `assay reference` and read `.assay/CATALOG.md` (`assay catalog`) before writing any flow, and obey the contract it prints.
+Vocabulary (flow, surface, environment, helper, secret, verdict) is defined in the assay repo's `GLOSSARY.md`; flows use `assay reference` for syntax. Run `assay reference` and read `<project dir>/CATALOG.md` (`assay catalog`) before writing any flow, and obey the contract it prints.
+
+The **project dir** is what `assay dir` prints: `.assay/` for a shared project, or a private one in the repo's git directory. Run it once and use that path wherever this skill and its briefs say `<project dir>`; never assume `.assay/`.
 
 Each step ends on a **done when**. Do not start the next step before it holds.
 
@@ -37,7 +39,7 @@ Write black-box cases that observe behaviour through surfaces only, never intern
 
 ## 4. Environment and secrets
 
-Read `.assay/CATALOG.md`. Ask the user which environment to run against; never default one.
+Read `<project dir>/CATALOG.md`. Ask the user which environment to run against; never default one.
 
 - Refuse an environment whose name looks like production. Tell the user to run it by hand.
 - List the secret names the cases need. The user exports them as environment variables. Never ask for a value in chat or write one to a file.
@@ -52,7 +54,7 @@ Dispatch a subagent with `briefs/test-data.md`, passing the draft cases, the cho
 
 ## 6. Write the flows
 
-Write one flow per unblocked case under `.assay/flows/`, then run `assay check` (it touches no environment). Fix every problem it reports.
+Write one flow per unblocked case under `<project dir>/flows/`, then run `assay check` (it touches no environment). Fix every problem it reports.
 
 - Pin stable reference data as a literal with a comment naming its source. Query volatile data in `setup`.
 - Anything a flow creates gets `ctx.defer` cleanup right after the create. Prefer flow-created data for anything the flow writes.

@@ -13,7 +13,7 @@ Target: `<environment>` (never a production-looking name).
 | Flow id | Covers (ticket criterion) | Surfaces | Steps in one line | Writes? |
 | --- | --- | --- | --- | --- |
 
-Flow files are in `.assay/flows/`; `assay check` is clean. The user can read and edit them before approving.
+Flow files are in `<project dir>/flows/`; `assay check` is clean. The user can read and edit them before approving.
 
 ## 3. Test data
 

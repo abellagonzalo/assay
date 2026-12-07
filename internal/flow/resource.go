@@ -17,16 +17,13 @@ import (
 	"github.com/abellagonzalo/assay/surface"
 )
 
-// resourcesPrefix starts every path resource() takes, and resourcesDir is
-// where, relative to the repo root, such a path resolves.
-const (
-	resourcesPrefix = "@resources/"
-	resourcesDir    = ".assay/resources"
-)
+// resourcesPrefix starts every path resource() takes; such a path resolves
+// under the project's resources/.
+const resourcesPrefix = "@resources/"
 
-// resolveResource maps a resource path to its file, relative to the repo
-// root, or says why it names none under .assay/resources/.
-func resolveResource(p string) (file, why string) {
+// resolveResource maps a resource path to its file, relative to the
+// project's resources/, or says why it names none there.
+func resolveResource(p string) (rest, why string) {
 	rest, ok := strings.CutPrefix(p, resourcesPrefix)
 	if !ok {
 		return "", fmt.Sprintf("resource path %q does not start with %s", p, resourcesPrefix)
@@ -36,26 +33,26 @@ func resolveResource(p string) (file, why string) {
 	}
 	for _, seg := range strings.Split(rest, "/") {
 		if seg == ".." {
-			return "", fmt.Sprintf("resource path %q leaves %s", p, resourcesDir)
+			return "", fmt.Sprintf("resource path %q leaves resources/", p)
 		}
 	}
 	if path.Clean(rest) != rest {
 		return "", fmt.Sprintf("resource path %q is not a clean path", p)
 	}
-	return resourcesDir + "/" + rest, ""
+	return rest, ""
 }
 
 // resourceHint says how to name a resource.
-const resourceHint = `name a file under ` + resourcesDir + `/ as resource("@resources/<path>")`
+const resourceHint = `name a file under the project's resources/ as resource("@resources/<path>")`
 
-// readResource reads the resource at p in the repo at root, or says why it
-// cannot.
-func readResource(root, p string) (surface.Resource, error) {
-	file, why := resolveResource(p)
+// readResource reads the resource at p in the project laid out as l, or
+// says why it cannot.
+func readResource(l Layout, p string) (surface.Resource, error) {
+	rest, why := resolveResource(p)
 	if why != "" {
 		return surface.Resource{}, fmt.Errorf("%s; %s", why, resourceHint)
 	}
-	abs := filepath.Join(root, filepath.FromSlash(file))
+	abs, file := l.resourceFile(rest)
 	if why := missingResource(abs, p, file); why != "" {
 		return surface.Resource{}, errors.New(why)
 	}
@@ -84,7 +81,7 @@ func resourceBuiltin(thread *starlark.Thread, b *starlark.Builtin, args starlark
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "path", &p); err != nil {
 		return nil, err
 	}
-	r, err := readResource(stateOf(thread).root, p)
+	r, err := readResource(stateOf(thread).layout, p)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", b.Name(), err)
 	}
@@ -101,9 +98,9 @@ func (v *resourceValue) Truth() starlark.Bool  { return starlark.True }
 func (v *resourceValue) Hash() (uint32, error) { return starlark.String(v.r.Path).Hash() }
 
 // checkResources reports a problem for every resource() call in tree
-// whose literal path names no file under .assay/resources/ in the repo at
-// root. A path that is not a literal is only known when the flow runs.
-func (c *checker) checkResources(root string, tree *syntax.File) {
+// whose literal path names no file under resources/ in the project laid
+// out as l. A path that is not a literal is only known when the flow runs.
+func (c *checker) checkResources(l Layout, tree *syntax.File) {
 	syntax.Walk(tree, func(n syntax.Node) bool {
 		call, ok := n.(*syntax.CallExpr)
 		if !ok || len(call.Args) != 1 {
@@ -125,13 +122,14 @@ func (c *checker) checkResources(root string, tree *syntax.File) {
 			return true
 		}
 		p := lit.Value.(string)
-		file, why := resolveResource(p)
+		rest, why := resolveResource(p)
 		if why != "" {
 			c.add(problem.ResourcePath, lit.TokenPos, why, resourceHint)
 			return true
 		}
-		if why := missingResource(filepath.Join(root, filepath.FromSlash(file)), p, file); why != "" {
-			c.add(problem.ResourceMissing, lit.TokenPos, why, "add the file under "+resourcesDir+"/, or fix the path")
+		abs, file := l.resourceFile(rest)
+		if why := missingResource(abs, p, file); why != "" {
+			c.add(problem.ResourceMissing, lit.TokenPos, why, "add the file under the project's resources/, or fix the path")
 		}
 		return true
 	})

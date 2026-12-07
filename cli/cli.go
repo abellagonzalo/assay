@@ -34,9 +34,15 @@ const usage = `usage: assay [-C <dir>] <command> [arguments]
 every command, before or after the command's name.
 
 commands:
-  init            scaffold .assay/ in the current directory: a commented
+  init [--private]
+                  scaffold .assay/ in the current directory: a commented
                   config, .gitignore, helpers/, resources/, a starter flow and
-                  the Catalog. Refuses when .assay/ already exists
+                  the Catalog. Refuses when .assay/ already exists. --private
+                  writes the same, minus .gitignore, into the repo's git
+                  directory (.git/assay/) instead: a private project, just for
+                  you, that every worktree finds and git never tracks. A repo
+                  has one project or the other, never both
+  dir             print the project directory: .assay/, or the private one
   version         print the engine version
   check [--env <env>] [--json] [selector...]
                   check flows statically, touching no environment; exits 1 if
@@ -123,6 +129,8 @@ func run(args []string, stdout, stderr io.Writer, opts ...assay.Option) int {
 		return initCmd(args[1:], stdout, stderr)
 	case "version":
 		return versionCmd(args[1:], stdout, stderr)
+	case "dir":
+		return dirCmd(args[1:], stdout, stderr, opts)
 	case "run":
 		return runCmd(args[1:], stdout, stderr, opts)
 	case "check":
@@ -543,7 +551,7 @@ func catalogCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) in
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitFail
 	}
-	file := assay.CatalogRelPath
+	file := p.CatalogLocation()
 	if *check {
 		state, err := p.CatalogState()
 		if err != nil {
@@ -551,7 +559,11 @@ func catalogCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) in
 			return ExitFail
 		}
 		if state != assay.CatalogFresh {
-			fmt.Fprintf(stderr, "assay: %s is %s: run assay catalog and commit the result\n", file, state)
+			hint := "run assay catalog and commit the result"
+			if p.Private() {
+				hint = "run assay catalog"
+			}
+			fmt.Fprintf(stderr, "assay: %s is %s: %s\n", file, state, hint)
 			return ExitFail
 		}
 		fmt.Fprintf(stdout, "%s is fresh\n", file)
@@ -627,7 +639,8 @@ func applyDashC(args []string) ([]string, error) {
 func initCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assay init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, "usage: assay [-C <dir>] init\n") }
+	private := fs.Bool("private", false, "keep the project in the repo's git directory, just for you")
+	fs.Usage = func() { fmt.Fprint(stderr, "usage: assay [-C <dir>] init [--private]\n") }
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
@@ -638,11 +651,43 @@ func initCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "assay init: takes no arguments")
 		return ExitUsage
 	}
-	if err := assay.Init("."); err != nil {
+	scaffold := assay.Init
+	if *private {
+		scaffold = assay.InitPrivate
+	}
+	dir, err := scaffold(".")
+	if err != nil {
 		fmt.Fprintf(stderr, "assay: %v\n", err)
 		return ExitFail
 	}
-	fmt.Fprintf(stdout, "wrote %s; try assay check, then assay run\n", assay.DirName)
+	fmt.Fprintf(stdout, "wrote %s; try assay check, then assay run\n", displayPath(dir))
+	return ExitOK
+}
+
+// displayPath gives path relative to the working directory when it is
+// under it, and absolute otherwise.
+func displayPath(path string) string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	if rel, err := filepath.Rel(cwd, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return rel
+	}
+	return path
+}
+
+func dirCmd(args []string, stdout, stderr io.Writer, opts []assay.Option) int {
+	if len(args) > 0 {
+		fmt.Fprintln(stderr, "assay dir: takes no arguments")
+		return ExitUsage
+	}
+	p, err := assay.Open(".", opts...)
+	if err != nil {
+		fmt.Fprintf(stderr, "assay: %v\n", err)
+		return ExitFail
+	}
+	fmt.Fprintln(stdout, p.Dir())
 	return ExitOK
 }
 
