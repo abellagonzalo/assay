@@ -505,6 +505,9 @@ type state struct {
 	// the primitives that already gave one.
 	findings         []evidence.FindingData
 	unclassifiedSeen map[string]bool
+	// produced are the calls made outside poll attempts, oldest first,
+	// with what each gave the flow.
+	produced []*produced
 }
 
 // activePoll is a poll whose callbacks are running: the seq of its

@@ -667,7 +667,7 @@ func (r *markdown) actual(f *flowEvents, c evidence.Event, prefix, indent string
 			r.p("%s%s\n", indent, l)
 		}
 		r.p("\n")
-		if fin := f.producer(c.Seq); fin != nil {
+		if fin := f.producer(d); fin != nil {
 			r.culpritCall(fin, indent)
 		}
 		return false

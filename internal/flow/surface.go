@@ -225,7 +225,7 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	case derived != nil:
 		return &surfaceValue{s: derived}, nil
 	case err == nil:
-		return toStarlark(result), nil
+		return st.noteResult(seq, toStarlark(result)), nil
 	case timedOut:
 		return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindEnvironment, msg: fmt.Sprintf("%s: %s: %s", where, name, &Timeout{Scope: ScopeCall, Limit: timeout}), surfaceFailed: true}
 	case stopped:
@@ -234,7 +234,11 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	if !errors.As(err, &serr) {
 		st.unclassified(v.s.Type.Name, name, finishedSeq, err, redactor)
 	}
-	return classifyCall(where, name, err, check, redactor)
+	out, err := classifyCall(where, name, err, check, redactor)
+	if err != nil {
+		return nil, err
+	}
+	return st.noteResult(seq, out), nil
 }
 
 // unclassified records, once per primitive and flow, a finding for a surface
@@ -358,8 +362,13 @@ func classifyCall(where, name string, err error, check bool, redactor *redact.Re
 	}
 }
 
-// objectValue is a result object, such as a CommandResult, as flows see it.
-type objectValue struct{ v surface.Value }
+// objectValue is a result object, such as a CommandResult, as flows see
+// it. made is the call that returned it, when that call can be cited as
+// producing a value: what its methods return is added to it.
+type objectValue struct {
+	v    surface.Value
+	made *produced
+}
 
 var _ starlark.HasAttrs = (*objectValue)(nil)
 
@@ -388,7 +397,7 @@ func (o *objectValue) AttrNames() []string {
 func (o *objectValue) Attr(name string) (starlark.Value, error) {
 	for _, f := range o.v.Object.Fields {
 		if f.Name == name {
-			return toStarlark(o.v.Fields[name]), nil
+			return o.made.adopt(toStarlark(o.v.Fields[name])), nil
 		}
 	}
 	for i := range o.v.Object.Methods {
@@ -409,7 +418,7 @@ func (o *objectValue) Attr(name string) (starlark.Value, error) {
 				// the result among them.
 				return classifyCall(callerPos(thread).String(), full, err, true, stateOf(thread).rec.Redactor)
 			}
-			return toStarlark(res), nil
+			return o.made.add(toStarlark(res)), nil
 		}), nil
 	}
 	return nil, nil

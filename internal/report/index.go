@@ -232,20 +232,17 @@ func (x *index) failure(f *flowEvents, ff *evidence.FlowFinishedData, cause *evi
 }
 
 // producer gives the call_finished of the call that produced the value
-// the expectation at seq judged: the last one before it outside a poll's
-// attempts; or nil.
-func (f *flowEvents) producer(seq int64) *evidence.Event {
-	var out *evidence.Event
+// the expectation ed judged, as the engine recorded it; or nil.
+func (f *flowEvents) producer(ed *evidence.ExpectData) *evidence.Event {
+	if ed.Call == 0 {
+		return nil
+	}
 	for i := range f.events {
-		e := &f.events[i]
-		if e.Seq >= seq {
-			break
-		}
-		if _, ok := e.Payload.(*evidence.CallFinishedData); ok && e.Attempt == 0 {
-			out = e
+		if d, ok := f.events[i].Payload.(*evidence.CallFinishedData); ok && d.Call == ed.Call {
+			return &f.events[i]
 		}
 	}
-	return out
+	return nil
 }
 
 // Culprit gives the events that ended a flow that did not pass: the
@@ -262,9 +259,9 @@ func Culprit(run *evidence.Run, flow string) (expect, start, finish *evidence.Ev
 		if cause == nil {
 			return nil, nil, nil
 		}
-		if _, ok := cause.Payload.(*evidence.ExpectData); ok {
+		if ed, ok := cause.Payload.(*evidence.ExpectData); ok {
 			expect = cause
-			finish = f.producer(cause.Seq)
+			finish = f.producer(ed)
 		} else if _, ok := cause.Payload.(*evidence.CallFinishedData); ok {
 			finish = cause
 		}

@@ -39,7 +39,8 @@ def verify(ctx, shell, api, db, data):
     ctx.log("starting", data = {"n": data["n"], "rows": list(range(20000))})
     ctx.now()
     ctx.random.int(1, 6)
-    shell.run("head -c 70000 /dev/zero | tr '\\0' x")
+    out = shell.run("head -c 70000 /dev/zero | tr '\\0' x")
+    expect(out.exit_code, "exit code").to_equal(0)
     api.get("/bin")
     db.query("SELECT 1 AS one")
     poll(lambda: 1, until = lambda n: n == 1, timeout = "1s", interval = "10ms")
@@ -187,5 +188,54 @@ def verify(ctx):
 	}
 	if attempts := len(slices.DeleteFunc(events, func(e evidence.Event) bool { return e.Type != evidence.PollAttempt })); attempts != 2 {
 		t.Errorf("poll_attempt events = %d, want 2", attempts)
+	}
+}
+
+// The schema test above needs postgres; this one checks, wherever the
+// tests run, that expect events validate with and without the producing
+// call they cite.
+func TestExpectEventsValidateWithAndWithoutTheirProducingCall(t *testing.T) {
+	var schemaDoc any
+	if err := json.Unmarshal(evidence.Schema(), &schemaDoc); err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("events.json", schemaDoc); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := c.Compile("events.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := run(t, project(t, map[string]string{"config.yaml": terminalConfig, "flows/greet.star": `"""Greets."""
+
+def verify(ctx, shell):
+    ctx.step("Say hi")
+    res = shell.run(["echo", "hi"])
+    expect(res.stdout, "greeting").to_equal("hi\n")
+    expect("hello", "literal").to_equal("bye")
+`}))
+	data, err := os.ReadFile(filepath.Join(res.RunDir, evidence.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cites := map[bool]int{}
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		v, err := jsonschema.UnmarshalJSON(bytes.NewReader(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := v.(map[string]any)
+		if e["type"] != "expect" {
+			continue
+		}
+		_, cited := e["call"]
+		cites[cited]++
+		if err := schema.Validate(v); err != nil {
+			t.Errorf("event does not validate: %s\n%v", line, err)
+		}
+	}
+	if cites[true] != 1 || cites[false] != 1 {
+		t.Errorf("expect events citing a call / citing none = %d / %d, want 1 / 1", cites[true], cites[false])
 	}
 }

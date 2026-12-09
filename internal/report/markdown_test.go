@@ -201,7 +201,7 @@ func TestFailedCheckNestsTheCallThatProducedItsValue(t *testing.T) {
 {"seq":3,"ts":"2026-12-04T16:41:37Z","type":"phase_started","flow":"g/a","phase":"verify"}
 {"seq":4,"ts":"2026-12-04T16:41:37Z","type":"call_started","flow":"g/a","phase":"verify","surface":"api","surface_type":"http","primitive":"get","args":{"path":"/x"}}
 {"seq":5,"ts":"2026-12-04T16:41:37Z","type":"call_finished","flow":"g/a","phase":"verify","duration_ms":1,"call":4,"result":{"status":500}}
-{"seq":6,"ts":"2026-12-04T16:41:37Z","type":"expect","flow":"g/a","phase":"verify","label":"status","matcher":"to_equal","expected":200,"actual":500,"ok":false}
+{"seq":6,"ts":"2026-12-04T16:41:37Z","type":"expect","flow":"g/a","phase":"verify","label":"status","matcher":"to_equal","expected":200,"actual":500,"ok":false,"call":4}
 {"seq":7,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"fail","reason":"expectation failed"}`, finished)
 	want := "1. ❌ status: got 500 (expected 200) ([e6](#e6))\n\n   ```json\n   500\n   ```\n\n" +
 		"   - ✅ `api.get` — 1ms ([e4](#e4))\n     <details><summary>payload</summary>\n"

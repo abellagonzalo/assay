@@ -290,6 +290,11 @@
             "type": "integer",
             "minimum": 1
           },
+          "call": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The seq of the call_started of the call whose result held the judged value. Absent when no call's result provably held it."
+          },
           "file": {
             "type": "string"
           },

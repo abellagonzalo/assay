@@ -38,7 +38,8 @@ type FlowSummary struct {
 
 // FailureSummary is what went wrong in a flow that failed. Event is the
 // seq of the expect event, for a failed expectation, and Call the
-// exchange of the call that produced the value it judged, or that failed.
+// exchange of the call whose result held the value it judged (absent
+// when no call's result provably held it), or of the call that failed.
 type FailureSummary struct {
 	Event        int64        `json:"event,omitempty"`
 	Label        string       `json:"label,omitempty"`

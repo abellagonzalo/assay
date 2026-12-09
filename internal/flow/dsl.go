@@ -283,12 +283,14 @@ func (e *expectation) judge(thread *starlark.Thread, name string, m matcher, exp
 	pos := callerPos(thread)
 	data.File, data.Line, data.Col = pos.Filename(), pos.Line, pos.Col
 	data.Stack = stack(thread)
+	st := stateOf(thread)
+	data.Call = st.producer(e.actual)
 	if !ok && e.negated {
 		data.Message = v.negatedFailed
 	} else if !ok {
 		data.Message, data.Paths, data.PathsOmitted = v.failed, v.paths, v.pathsOmitted
 	}
-	stateOf(thread).emitWork(thread, evidence.Expect, data)
+	st.emitWork(thread, evidence.Expect, data)
 	if !ok {
 		return nil, &expectationFailed{label: e.label, message: data.Message}
 	}

@@ -207,3 +207,50 @@ func TestRenderRefusesAnUnknownFormat(t *testing.T) {
 		t.Errorf("Render(html) = %v, want a usage error", err)
 	}
 }
+
+// actualResult runs a project whose flow greet fails and gives the
+// Actual result section of its report.md.
+func actualResult(t *testing.T, flowSrc string) string {
+	t.Helper()
+	root := project(t, map[string]string{"config.yaml": terminalConfig, "flows/greet.star": flowSrc})
+	res := runWith(t, root, assay.RunOptions{})
+	b, err := os.ReadFile(filepath.Join(res.RunDir, assay.ReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(b), "**Actual result**")
+	if !ok {
+		t.Fatalf("report.md has no Actual result:\n%s", b)
+	}
+	section, _, _ = strings.Cut(section, "\n**")
+	return section
+}
+
+func TestActualResultNestsTheCallThatProducedTheValue(t *testing.T) {
+	got := actualResult(t, `"""Greets."""
+
+def verify(ctx, shell):
+    ctx.step("Say hi")
+    res = shell.run(["echo", "hi"])
+    shell.run(["echo", "unrelated"])
+    expect(res.stdout, "greeting").to_equal("bye\n")
+`)
+	if !strings.Contains(got, "`shell.run` run [echo hi]") || strings.Contains(got, "unrelated") {
+		t.Errorf("Actual result = %s\nwant the echo hi call nested, not echo unrelated", got)
+	}
+}
+
+func TestActualResultNestsNoCallForALiteral(t *testing.T) {
+	got := actualResult(t, `"""Greets."""
+
+def setup(ctx, shell):
+    return shell.run(["echo", "hi"])
+
+def verify(ctx, shell, data):
+    ctx.step("Judge")
+    expect("hello", "greeting").to_equal("bye")
+`)
+	if strings.Contains(got, "`shell.run`") {
+		t.Errorf("Actual result = %s\nwant no call nested", got)
+	}
+}

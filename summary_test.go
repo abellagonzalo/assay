@@ -129,3 +129,110 @@ def verify(ctx, db):
 		t.Errorf("flows_ran = %v, want 2 (pass and error ran; skipped did not)", s["flows_ran"])
 	}
 }
+
+// producingCall runs a project whose flow greet fails and gives the call
+// its summary cites as the producer of the judged value, or nil.
+func producingCall(t *testing.T, files map[string]string) map[string]any {
+	t.Helper()
+	s := summaryOf(t, project(t, files))
+	f := flowOf(t, s, "greet")
+	if f["verdict"] != "fail" {
+		t.Fatalf("flow = %v, want fail", f)
+	}
+	call, _ := f["failure"].(map[string]any)["call"].(map[string]any)
+	return call
+}
+
+func TestSummaryCitesTheCallThatProducedTheValueNotTheLastCall(t *testing.T) {
+	call := producingCall(t, map[string]string{
+		"config.yaml": terminalConfig,
+		"flows/greet.star": `"""Greets."""
+
+def verify(ctx, shell):
+    ctx.step("Say hi")
+    res = shell.run(["echo", "hi"])
+    shell.run(["echo", "unrelated"])
+    expect(res.stdout, "greeting").to_equal("bye\n")
+`,
+	})
+	if res, _ := call["result"].(map[string]any); res["stdout"] != "hi\n" {
+		t.Errorf("failure.call = %v, want the echo hi call", call)
+	}
+}
+
+func TestSummaryCitesTheCallWhoseJSONHeldTheValue(t *testing.T) {
+	srv, _ := echoServer(t)
+	call := producingCall(t, map[string]string{
+		"config.yaml": httpConfig(srv.URL, ""),
+		"flows/greet.star": `"""Greets."""
+
+def verify(ctx, api):
+    ctx.step("Fetch")
+    first = api.get("/first")
+    api.get("/second")
+    expect(first.json()["path"], "path").to_equal("/other")
+`,
+	})
+	if args, _ := call["args"].(map[string]any); args["path"] != "/first" {
+		t.Errorf("failure.call = %v, want the GET /first call", call)
+	}
+}
+
+func TestSummaryCitesNoCallForAValueNoCallReturned(t *testing.T) {
+	for name, judged := range map[string]string{
+		"a literal":        `"hello"`,
+		"a derived string": `data.stdout.strip()`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := producingCall(t, map[string]string{
+				"config.yaml": terminalConfig,
+				"flows/greet.star": `"""Greets."""
+
+def setup(ctx, shell):
+    return shell.run(["echo", "hi"])
+
+def verify(ctx, shell, data):
+    ctx.step("Judge")
+    expect(` + judged + `, "greeting").to_equal("bye")
+`,
+			})
+			if call != nil {
+				t.Errorf("failure.call = %v, want none", call)
+			}
+		})
+	}
+}
+
+func TestSummaryCitesTheMoreRecentOfTwoCallsReturningTheValue(t *testing.T) {
+	call := producingCall(t, map[string]string{
+		"config.yaml": terminalConfig,
+		"flows/greet.star": `"""Greets."""
+
+def verify(ctx, shell):
+    ctx.step("Say hi twice")
+    shell.run(["echo", "hi"])
+    res = shell.run(["printf", "hi\\n"])
+    expect(res.stdout, "greeting").to_equal("bye\n")
+`,
+	})
+	if args, _ := call["args"].(map[string]any); !reflect.DeepEqual(args["cmd"], []any{"printf", `hi\n`}) {
+		t.Errorf("failure.call = %v, want the printf call", call)
+	}
+}
+
+func TestSummaryNeverCitesACallMadeInAPollAttempt(t *testing.T) {
+	call := producingCall(t, map[string]string{
+		"config.yaml": terminalConfig,
+		"flows/greet.star": `"""Greets."""
+
+def verify(ctx, shell):
+    ctx.step("Wait for hi")
+    shell.run(["printf", "hi\\n"])
+    res = poll(lambda: shell.run(["echo", "hi"]), until = lambda r: r.exit_code == 0, interval = "1ms")
+    expect(res.stdout, "greeting").to_equal("bye\n")
+`,
+	})
+	if args, _ := call["args"].(map[string]any); !reflect.DeepEqual(args["cmd"], []any{"printf", `hi\n`}) {
+		t.Errorf("failure.call = %v, want the printf call made before the poll", call)
+	}
+}
