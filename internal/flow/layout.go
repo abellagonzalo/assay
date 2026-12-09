@@ -18,7 +18,7 @@ type Layout struct {
 // a private project opened from a linked worktree.
 func (l Layout) Label(abs string) string {
 	rel, err := filepath.Rel(l.Root, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil || leaves(rel) {
 		return filepath.ToSlash(abs)
 	}
 	return filepath.ToSlash(rel)
@@ -55,3 +55,33 @@ func (l Layout) resourceFile(rest string) (abs, label string) {
 	abs = filepath.Join(l.resourcesDir(), filepath.FromSlash(rest))
 	return abs, l.Label(abs)
 }
+
+// escapes says whether the file at abs lies outside dir once every symlink
+// in both is resolved, as when a symlink under dir points elsewhere. A file
+// that does not resolve, such as a dangling symlink, does not escape: it is
+// missing, which its reader reports.
+func escapes(dir, abs string) bool {
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return false
+	}
+	base, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(base, resolved)
+	return err != nil || leaves(rel)
+}
+
+// leaves says whether the relative path rel climbs out of where it starts.
+func leaves(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resourceEscapes says whether the resource file at abs leaves resources/
+// through a symlink.
+func (l Layout) resourceEscapes(abs string) bool { return escapes(l.resourcesDir(), abs) }
+
+// helperEscapes says whether the helper file at abs leaves helpers/ through
+// a symlink.
+func (l Layout) helperEscapes(abs string) bool { return escapes(l.helpersDir(), abs) }

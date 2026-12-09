@@ -1,6 +1,7 @@
 package assay_test
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -378,4 +379,82 @@ def other():
 	if problems := check(t, root); len(problems) != 0 {
 		t.Fatalf("problems = %v, want none", problems)
 	}
+}
+
+// loggingHelper is a helper whose hello logs that it ran.
+const loggingHelper = `"""Says hello."""
+
+def hello(ctx):
+    """Logs hello."""
+    ctx.log("helper ran")
+`
+
+// helloFlow loads hello from target and calls it.
+func helloFlow(target string) string {
+	return `"""Uses a helper."""
+
+load("` + target + `", "hello")
+
+def verify(ctx):
+    ctx.step("x")
+    hello(ctx)
+`
+}
+
+func TestAHelperSymlinkedFromOutsideHelpersIsAProblemAndNeverRuns(t *testing.T) {
+	cases := map[string]struct {
+		link, module string
+		// dir links the directory that holds the outside helper, not the file.
+		dir bool
+	}{
+		"file":      {"helpers/hello.star", "@helpers/hello.star", false},
+		"directory": {"helpers/dir", "@helpers/dir/hello.star", true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			target := outsideFile(t, "hello.star", loggingHelper)
+			if tc.dir {
+				target = filepath.Dir(target)
+			}
+			root := helperProject(t, helloFlow(tc.module), nil)
+			symlink(t, root, tc.link, target)
+
+			p := wantProblem(t, check(t, root), "helper_path", flowFile, 3, 6)
+			if !strings.Contains(p.Message, "symlink") {
+				t.Errorf("message %q, want it to name the symlink", p.Message)
+			}
+			res := run(t, root)
+			if v := res.Flows[0]; v.Verdict == assay.VerdictPass {
+				t.Errorf("verdict = pass, want the flow not to run")
+			}
+			if got := logs(readEvents(t, res.RunDir)); len(got) != 0 {
+				t.Errorf("logs = %q, want the helper never to run", got)
+			}
+		})
+	}
+}
+
+func TestAHelperSymlinkThatStaysInHelpersLoads(t *testing.T) {
+	root := helperProject(t, helloFlow("@helpers/latest.star"), map[string]string{"v2/hello.star": loggingHelper})
+	symlink(t, root, "helpers/latest.star", "v2/hello.star")
+
+	for _, p := range check(t, root) {
+		if strings.HasPrefix(p.Code, "helper_") {
+			t.Errorf("problem %s, want no helper problem", at(p))
+		}
+	}
+	res := run(t, root)
+	if v := res.Flows[0]; v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	if got := logs(readEvents(t, res.RunDir)); !reflect.DeepEqual(got, []string{"helper ran"}) {
+		t.Errorf("logs = %q, want the helper to run", got)
+	}
+}
+
+func TestADanglingHelperSymlinkIsMissing(t *testing.T) {
+	root := helperProject(t, helloFlow("@helpers/hello.star"), nil)
+	symlink(t, root, "helpers/hello.star", filepath.Join(t.TempDir(), "nope.star"))
+
+	wantProblem(t, check(t, root), "helper_missing", flowFile, 3, 6)
 }

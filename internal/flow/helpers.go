@@ -66,6 +66,9 @@ func HelperSources(l Layout, path string) []evidence.Source {
 			}
 			seen[rest] = true
 			abs, _ := l.helperFile(rest)
+			if l.helperEscapes(abs) {
+				continue
+			}
 			data, err := os.ReadFile(abs)
 			if err != nil {
 				continue
@@ -78,6 +81,9 @@ func HelperSources(l Layout, path string) []evidence.Source {
 	walk(path)
 	return out
 }
+
+// helperSymlinkHint says how to mend a helper that leaves helpers/.
+const helperSymlinkHint = "point the symlink at a file inside the project's helpers/, or copy the helper there"
 
 // helperLoader finds, parses and checks the helpers a flow loads.
 type helperLoader struct {
@@ -165,6 +171,11 @@ func (l *helperLoader) get(c *checker, module, rest string, pos syntax.Position)
 		return nil
 	}
 	abs, file := l.layout.helperFile(rest)
+	if l.layout.helperEscapes(abs) {
+		l.bad[module] = true
+		c.add(problem.HelperPath, pos, fmt.Sprintf("helper %s leaves helpers/ through a symlink", module), helperSymlinkHint)
+		return nil
+	}
 	src, err := os.ReadFile(abs)
 	if err != nil {
 		l.bad[module] = true

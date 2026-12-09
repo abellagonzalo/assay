@@ -53,6 +53,9 @@ func readResource(l Layout, p string) (surface.Resource, error) {
 		return surface.Resource{}, fmt.Errorf("%s; %s", why, resourceHint)
 	}
 	abs, file := l.resourceFile(rest)
+	if l.resourceEscapes(abs) {
+		return surface.Resource{}, fmt.Errorf("%s; %s", escapingResource(p), resourceSymlinkHint)
+	}
 	if why := missingResource(abs, p, file); why != "" {
 		return surface.Resource{}, errors.New(why)
 	}
@@ -63,6 +66,15 @@ func readResource(l Layout, p string) (surface.Resource, error) {
 	sum := sha256.Sum256(data)
 	return surface.Resource{Path: p, Content: data, SHA256: hex.EncodeToString(sum[:])}, nil
 }
+
+// escapingResource says that the resource p leaves resources/ through a
+// symlink.
+func escapingResource(p string) string {
+	return fmt.Sprintf("resource %s leaves resources/ through a symlink", p)
+}
+
+// resourceSymlinkHint says how to mend a resource that leaves resources/.
+const resourceSymlinkHint = "point the symlink at a file inside the project's resources/, or copy the file there"
 
 // missingResource says why the resource p, whose file is file at abs,
 // cannot be read as a file, or gives "" when it can.
@@ -128,6 +140,10 @@ func (c *checker) checkResources(l Layout, tree *syntax.File) {
 			return true
 		}
 		abs, file := l.resourceFile(rest)
+		if l.resourceEscapes(abs) {
+			c.add(problem.ResourcePath, lit.TokenPos, escapingResource(p), resourceSymlinkHint)
+			return true
+		}
 		if why := missingResource(abs, p, file); why != "" {
 			c.add(problem.ResourceMissing, lit.TokenPos, why, "add the file under the project's resources/, or fix the path")
 		}

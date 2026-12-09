@@ -242,3 +242,129 @@ func TestAResourcePathPassedByNameIsChecked(t *testing.T) {
 	}))
 	wantProblem(t, problems, "resource_missing", flowFile, 5, 57)
 }
+
+// symlink makes link, a path under the project's .assay/ in root, a
+// symlink to target.
+func symlink(t *testing.T, root, link, target string) {
+	t.Helper()
+	path := filepath.Join(root, ".assay", link)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+}
+
+// outsideFile writes a file outside any project and gives its path.
+func outsideFile(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestAResourceSymlinkedFromOutsideResourcesIsAnAuthorErrorThatSendsNothing(t *testing.T) {
+	cases := map[string]struct {
+		link, rest string
+		// dir links the directory that holds the outside file, not the file.
+		dir bool
+	}{
+		"file":      {"resources/link.txt", "link.txt", false},
+		"directory": {"resources/dir", "dir/secret.txt", true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			target := outsideFile(t, "secret.txt", "outside-secret-9z")
+			if tc.dir {
+				target = filepath.Dir(target)
+			}
+			srv, got := echoServer(t)
+			// The path is built at run time, so check cannot stop the run
+			// before resource() sees it.
+			root := project(t, map[string]string{
+				"config.yaml":  httpConfig(srv.URL, ""),
+				"flows/f.star": uploadFlow(`api.post("/upload", files = {"doc": resource("@resources/" + "` + tc.rest + `")})`),
+			})
+			symlink(t, root, tc.link, target)
+
+			v := flowVerdict(t, runWith(t, root, assay.RunOptions{}))
+
+			if v.Verdict != assay.VerdictError || v.Kind != assay.KindAuthor || !strings.Contains(v.Reason, "symlink") {
+				t.Errorf("verdict %q kind %q (%s), want error/author naming the symlink", v.Verdict, v.Kind, v.Reason)
+			}
+			if len(*got) != 0 {
+				t.Errorf("server got %d requests, want none", len(*got))
+			}
+		})
+	}
+}
+
+func TestACheckReportsAResourceSymlinkByWhereItLeads(t *testing.T) {
+	cases := map[string]struct {
+		link string
+		// target gives where the link points, given a file outside the project.
+		target     func(outside string) string
+		path, code string
+	}{
+		"to a file outside":      {"resources/link.txt", func(f string) string { return f }, "@resources/link.txt", "resource_path"},
+		"to a directory outside": {"resources/dir", filepath.Dir, "@resources/dir/secret.txt", "resource_path"},
+		"dangling":               {"resources/link.txt", func(f string) string { return f + ".nope" }, "@resources/link.txt", "resource_missing"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			target := tc.target(outsideFile(t, "secret.txt", "outside-secret-9z"))
+			root := project(t, map[string]string{
+				"config.yaml":  httpConfig("http://localhost", ""),
+				"flows/f.star": uploadFlow(`api.post("/upload", files = {"doc": resource("` + tc.path + `")})`),
+			})
+			symlink(t, root, tc.link, target)
+
+			wantProblem(t, check(t, root), tc.code, flowFile, 5, 50)
+		})
+	}
+}
+
+func TestAResourceSymlinkThatStaysInResourcesUploadsItsTarget(t *testing.T) {
+	srv, _, files := multipartServer(t)
+	root := project(t, map[string]string{
+		"config.yaml":                httpConfig(srv.URL, ""),
+		"resources/invoices/inv.pdf": "%PDF-1.4",
+		"flows/f.star":               uploadFlow(`api.post("/upload", files = {"doc": resource("@resources/latest.pdf")})`),
+	})
+	symlink(t, root, "resources/latest.pdf", "invoices/inv.pdf")
+
+	for _, p := range check(t, root) {
+		if strings.HasPrefix(p.Code, "resource_") {
+			t.Errorf("problem %s, want no resource problem", at(p))
+		}
+	}
+	if v := flowVerdict(t, runWith(t, root, assay.RunOptions{})); v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	if got := files["doc"].content; got != "%PDF-1.4" {
+		t.Errorf("server got %q, want the target's content", got)
+	}
+}
+
+func TestResourcesResolveInAProjectReachedThroughASymlink(t *testing.T) {
+	srv, _, files := multipartServer(t)
+	dir := project(t, map[string]string{
+		"config.yaml":       httpConfig(srv.URL, ""),
+		"resources/doc.txt": "doc",
+		"flows/f.star":      uploadFlow(`api.post("/upload", files = {"doc": resource("@resources/doc.txt")})`),
+	})
+	root := filepath.Join(t.TempDir(), "repo")
+	if err := os.Symlink(dir, root); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+
+	if v := flowVerdict(t, runWith(t, root, assay.RunOptions{})); v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	if got := files["doc"].content; got != "doc" {
+		t.Errorf("server got %q, want the resource", got)
+	}
+}
