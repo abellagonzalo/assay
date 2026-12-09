@@ -937,7 +937,7 @@ func (r *markdown) attempt(events []evidence.Event, indent string) {
 	if pa.Matched {
 		state = "matched"
 	}
-	r.p("%s- %sattempt %d at %s: %s", indent, anchor(last.Seq), pa.Attempt, duration(pa.ElapsedMS), state)
+	r.p("%s- %sattempt %d at %s: %s", indent, anchor(last.Seq), last.Attempt, duration(pa.ElapsedMS), state)
 	if pa.Value != "" {
 		r.p(", value %s", code(pa.Value))
 	}

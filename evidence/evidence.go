@@ -399,14 +399,15 @@ const (
 )
 
 // PollAttemptData is the payload of a poll_attempt event: how one attempt
-// of a poll went. Poll is the seq of its poll_started, Attempt counts from
-// 1 and ElapsedMS is the time since the poll started. Exactly one of Value,
+// of a poll went. Poll is the seq of its poll_started and ElapsedMS is the
+// time since the poll started. Exactly one of Value,
 // the short form of what the poll's fn returned, and Failure, why a
 // surface call in fn failed, is set. Calls are the seqs of the
-// call_started events made during the attempt.
+// call_started events made during the attempt. The attempt's number,
+// counted from 1, is the event's Attempt, as for every event made during
+// the attempt.
 type PollAttemptData struct {
 	Poll      int64   `json:"poll"`
-	Attempt   int     `json:"attempt"`
 	ElapsedMS int64   `json:"elapsed_ms"`
 	Matched   bool    `json:"matched"`
 	Value     string  `json:"value,omitempty"`

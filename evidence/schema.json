@@ -474,7 +474,8 @@
           },
           "attempt": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "description": "The envelope's attempt, which every poll_attempt carries: the attempt's number, counted from 1."
           },
           "elapsed_ms": {
             "type": "integer"

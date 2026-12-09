@@ -185,7 +185,6 @@ func (p *poll) attempt(thread *starlark.Thread) (attempt, error) {
 func (p *activePoll) record(st *state, a attempt) {
 	st.rec.Emit(evidence.PollAttempt, &evidence.PollAttemptData{
 		Poll:      p.seq,
-		Attempt:   a.n,
 		ElapsedMS: time.Since(p.start).Milliseconds(),
 		Matched:   a.matched,
 		Value:     a.short(),

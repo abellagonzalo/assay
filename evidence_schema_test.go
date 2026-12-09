@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -94,6 +95,9 @@ secrets: { tok: "${env:ASSAY_TEST_NEVER_SET}" }
 		sc := bufio.NewScanner(f)
 		sc.Buffer(nil, 1<<20)
 		for sc.Scan() {
+			if err := checkUniqueMemberNames(sc.Bytes()); err != nil {
+				t.Errorf("event is not strict JSON: %s\n%v", sc.Bytes(), err)
+			}
 			v, err := jsonschema.UnmarshalJSON(bytes.NewReader(sc.Bytes()))
 			if err != nil {
 				t.Fatal(err)
@@ -116,5 +120,72 @@ secrets: { tok: "${env:ASSAY_TEST_NEVER_SET}" }
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(seen)); !slices.Equal(got, want) {
 		t.Errorf("the runs recorded event types %q, want every type the schema names, %q", got, want)
+	}
+}
+
+// checkUniqueMemberNames reports the first object in a JSON document that names a
+// member twice, which strict readers such as encoding/json/v2 reject.
+func checkUniqueMemberNames(doc []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	var value func() error
+	value = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				name, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				if seen[name.(string)] {
+					return fmt.Errorf("duplicate object member name %q", name)
+				}
+				seen[name.(string)] = true
+				if err := value(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := value(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	return value()
+}
+
+// The schema test above checks every event type, but needs postgres; this
+// one checks poll_attempt, whose envelope and payload once both wrote
+// "attempt", wherever the tests run.
+func TestPollAttemptEventsNameEachMemberOnce(t *testing.T) {
+	_, events, runDir := runFlowDir(t, `"""A value becomes ready on the second attempt."""
+
+def verify(ctx):
+    ctx.step("Wait")
+    seen = []
+    poll(lambda: seen.append(1) or len(seen), until = lambda n: n == 2, interval = "1ms")
+`)
+	data, err := os.ReadFile(filepath.Join(runDir, evidence.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		if err := checkUniqueMemberNames(line); err != nil {
+			t.Errorf("%v in %s", err, line)
+		}
+	}
+	if attempts := len(slices.DeleteFunc(events, func(e evidence.Event) bool { return e.Type != evidence.PollAttempt })); attempts != 2 {
+		t.Errorf("poll_attempt events = %d, want 2", attempts)
 	}
 }

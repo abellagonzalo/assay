@@ -62,7 +62,7 @@ def verify(ctx):
 	var elapsed int64 = -1
 	for i, e := range attempts {
 		d := e.Payload.(*evidence.PollAttemptData)
-		if d.Poll != started.Seq || d.Attempt != i+1 || e.Attempt != i+1 || d.Value != fmt.Sprint(i+1) || d.Matched != (i == 2) || d.Failure != "" {
+		if d.Poll != started.Seq || e.Attempt != i+1 || d.Value != fmt.Sprint(i+1) || d.Matched != (i == 2) || d.Failure != "" {
 			t.Errorf("attempt %d = #%d %+v", i+1, e.Attempt, d)
 		}
 		if d.ElapsedMS < elapsed {
