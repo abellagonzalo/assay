@@ -109,7 +109,7 @@ One of a flow's two top-level functions, `setup` and `verify`, each with its own
 _Avoid_: Stage, section, step
 
 **Setup**:
-The optional first phase of a flow that prepares data outside the system under test, usually through helpers; a flow that breaks here could not be judged.
+The optional first phase of a flow that prepares data outside the system under test, usually through helpers; a flow that breaks here could not be judged, and one that finds the environment cannot run it (e.g. no matching test data) skips itself with a reason. Verify can never skip.
 _Avoid_: Fixture, precondition, arrange
 
 **Step**:
@@ -157,7 +157,7 @@ One rendered, citable piece of a flow's evidence in a report, such as a call wit
 _Avoid_: Evidence item, entry, record
 
 **Verdict**:
-The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (it never ran).
+The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (the environment could not run it: the engine never started it, or its setup found the environment lacked what it needs and skipped it).
 _Avoid_: Result, status, outcome
 
 **Timeout scope**:
