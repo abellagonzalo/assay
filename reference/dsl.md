@@ -68,12 +68,13 @@ Write a negative path as a call with `check=False` plus an ordinary `expect` on 
 
 ### Calls
 
-Every primitive of every surface also takes three parameters of its own, which the surface tables do not repeat:
+Every primitive of every surface also takes four parameters of its own, which the surface tables do not repeat:
 
 | Parameter | Meaning |
 | --- | --- |
 | `check` | Default `True`: a protocol failure (a non-zero exit, a database error, a cross-origin redirect) ends the phase. `check=False` returns the result instead, with the failure readable on it. |
 | `timeout` | The call's limit: the call's own, else `defaults.timeouts.call` in config, else {{CALL_TIMEOUT}}. |
+| `title` | A string naming the call in the report, such as `title="Confirm the order"`: its exhibit takes it as its title, instead of the call's automatic summary. |
 | `redact` | Keys (headers, JSON keys, form keys) whose values are masked in this call's evidence and in all evidence the flow records after it, cleanups included, however short the value. Masking by key needs the key: a value you take out from under it, such as `res.json()["pin"]`, is masked only if it is at least 6 bytes long. |
 
 A transport failure (connect, DNS, TLS, tunnel, call timeout) is always an `error` of kind `environment`, whatever `check` says. Nothing retries: not a call, not a flow.

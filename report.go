@@ -18,9 +18,9 @@ type Format string
 
 // The report formats.
 const (
-	// FormatMarkdown is report.md: the verdict, the flows that did not
-	// pass, the findings and a section per flow, every item citing its
-	// e<seq> anchor.
+	// FormatMarkdown is report.md: the verdict, a table of the flows
+	// numbered F1…Fn, the findings and a section per flow, its evidence
+	// as numbered exhibits.
 	FormatMarkdown Format = "markdown"
 	// FormatJUnit is junit.xml: one testsuite for the run and one
 	// testcase per flow, for CI dashboards.

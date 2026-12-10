@@ -1,7 +1,7 @@
 // Package surface is the extension point for surface types. A surface type
 // declares its config, how to open it per run, and the primitives it offers
 // flows; the engine does everything else (Starlark conversion, check=,
-// timeout= and redact=, call events) the same way for every surface type. The built-in
+// timeout=, redact= and title=, call events) the same way for every surface type. The built-in
 // surface types under surfaces/ use only this package.
 package surface
 
@@ -75,7 +75,7 @@ type FlowOpener interface {
 }
 
 // Primitive is one operation a surface type offers flows, such as
-// terminal's run. The engine adds check=, timeout= and redact= to every
+// terminal's run. The engine adds check=, timeout=, redact= and title= to every
 // primitive; Params must not declare them.
 type Primitive struct {
 	Name   string

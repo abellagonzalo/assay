@@ -4,7 +4,6 @@
 package report
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/surface"
 )
 
 // Summarize gives the one-line form of a call of a surface type's
@@ -26,16 +26,21 @@ type Verbose func(surfaceType, primitive, field string) bool
 // Markdown renders run as a Markdown report laid out like a QA test
 // report: a title naming the run and a short header; a warning box, when
 // the run ended abnormally, pre-flight found problems or calls skipped TLS
-// verification; a table of every flow with its goal and verdict; the
-// findings; then a section per flow in run order, each giving what its
-// checks expected, what they got, and the evidence. Every item carries the
-// anchor of the event it renders, e<seq>, and ends citing it. A run with
-// no run_finished renders as incomplete, and each of its cleanups with no
-// recorded outcome as an "outcome unknown" finding listing its leftovers.
+// verification; a table of every flow, numbered F1…Fn in the order
+// run_started lists them, with its goal and verdict; the findings; then a
+// section per flow, anchored f<n>, giving its steps, what its checks
+// expected, what they got, and its evidence grouped to match the steps.
+// The evidence is a numbered exhibit, E1…En, anchored f<n>-e<m>, for each
+// call, log and poll, and a compact line for anything else; results and
+// findings cite the exhibits, and each exhibit names the event it shows.
+// A run with no run_finished renders as incomplete, and each of its
+// cleanups with no recorded outcome as an "outcome unknown" finding
+// listing its leftovers.
 //
-// Call payloads are trimmed: verbose says which result fields to leave
-// out, and the engine's timeout= and a check=True are dropped. render
-// gives a call's body from its surface type's render hook.
+// summarize gives a call's automatic title, when it has no title=, and
+// render its body from its surface type's render hook; a call without one
+// shows its args, without the engine's timeout=, title= and a check=True,
+// and its result, without the fields verbose names.
 func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Render) []byte {
 	r := newMarkdown(run, summarize, verbose, render)
 	r.title()
@@ -43,19 +48,88 @@ func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Re
 	r.warnings()
 	r.table()
 	r.findings()
-	for _, f := range r.flows {
-		r.flow(f)
+	for _, id := range r.order {
+		if f := r.flowByID[id]; f != nil {
+			r.flow(f)
+		} else {
+			r.unstartedFlow(id)
+		}
 	}
-	for _, id := range r.unstarted() {
-		r.unstartedFlow(id)
-	}
-	r.p("<sub>Payloads are trimmed here; the full data is in %s.</sub>\n", code(evidence.EventsFile))
+	r.p("<sub>Exhibits leave out the engine's own arguments; the full evidence is in %s, and %s prints event #N.</sub>\n", code(evidence.EventsFile), code("assay show eN"))
 	return []byte(r.b.String())
 }
 
 // newMarkdown makes a report of run, before any of it is written.
 func newMarkdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Render) *markdown {
-	return &markdown{index: newIndex(run), summarize: summarize, verbose: verbose, render: render, payloads: map[string]int64{}}
+	r := &markdown{index: newIndex(run), summarize: summarize, verbose: verbose, render: render}
+	r.numberFlows()
+	r.numberExhibits()
+	return r
+}
+
+// numberExhibits numbers each flow's exhibits E1…En, running on through
+// setup, verify and cleanup: one for each call, log and poll. The calls
+// and logs made in a poll's attempts are part of the poll's exhibit. It
+// also notes the calls whose exhibits show a failure: a call that
+// failed, or that produced the value of a failed expectation.
+func (r *markdown) numberExhibits() {
+	r.exhibit = map[int64]int{}
+	r.failed = map[int64]string{}
+	for _, f := range r.flows {
+		n, poll := 0, 0
+		for _, e := range f.events {
+			switch d := e.Payload.(type) {
+			case *evidence.CallStartedData, *evidence.LogData, *evidence.PollStartedData:
+				if e.Attempt > 0 && poll > 0 {
+					r.exhibit[e.Seq] = poll
+					continue
+				}
+				n++
+				r.exhibit[e.Seq] = n
+				if e.Type == evidence.PollStarted {
+					poll = n
+				}
+			case *evidence.CallFinishedData:
+				if d.Error != "" {
+					r.failed[d.Call] = "❌ " + text(oneLine(d.Error))
+				}
+			case *evidence.ExpectData:
+				if !d.OK && d.Call != 0 && r.failed[d.Call] == "" {
+					r.failed[d.Call] = "❌ " + checkName(d) + " failed"
+				}
+			}
+		}
+	}
+}
+
+// numberFlows numbers the flows the report has a section for F1…Fn: those
+// run_started lists, in its order, then any others in the order they
+// started. The numbers belong to the report, not to the flows.
+func (r *markdown) numberFlows() {
+	r.flowByID = map[string]*flowEvents{}
+	rendered := map[string]bool{}
+	for _, f := range r.flows {
+		r.flowByID[f.id] = f
+		rendered[f.id] = true
+	}
+	for _, id := range r.unstarted() {
+		rendered[id] = true
+	}
+	r.number = map[string]int{}
+	add := func(id string) {
+		if rendered[id] && r.number[id] == 0 {
+			r.order = append(r.order, id)
+			r.number[id] = len(r.order)
+		}
+	}
+	if r.started != nil {
+		for _, id := range r.started.Payload.(*evidence.RunStartedData).Flows {
+			add(id)
+		}
+	}
+	for _, f := range r.flows {
+		add(f.id)
+	}
 }
 
 type markdown struct {
@@ -64,9 +138,16 @@ type markdown struct {
 	summarize Summarize
 	verbose   Verbose
 	render    Render
-	// payloads gives the call_started seq of the first call with each
-	// trimmed payload.
-	payloads map[string]int64
+	// exhibit gives the number of the exhibit that holds each call_started,
+	// log and poll_started, by seq; failed gives why the exhibits of the
+	// calls that show a failure are marked so.
+	exhibit map[int64]int
+	failed  map[int64]string
+	// order are the ids of the flows the report has a section for, in
+	// F-number order; number gives each its F-number.
+	order    []string
+	number   map[string]int
+	flowByID map[string]*flowEvents
 }
 
 // title writes the report's H1, naming the run.
@@ -130,19 +211,19 @@ func verdictWord(v evidence.Verdict) string {
 // table writes a row per flow of the run: a link to its section, its goal
 // and its verdict.
 func (r *markdown) table() {
-	if len(r.flows) == 0 && len(r.unstarted()) == 0 {
+	if len(r.order) == 0 {
 		return
 	}
-	r.p("| Flow | Goal | Verdict |\n|---|---|---|\n")
-	for _, f := range r.flows {
-		goal := "—"
-		if g := leadLine(f.description()); g != "" {
-			goal = text(cut(g))
+	r.p("| # | Flow | Goal | Verdict |\n|---|---|---|---|\n")
+	for _, id := range r.order {
+		goal, v := "—", evidence.VerdictSkipped
+		if f := r.flowByID[id]; f != nil {
+			if g := leadLine(f.description()); g != "" {
+				goal = text(cut(g))
+			}
+			v = f.verdict()
 		}
-		r.p("| %s | %s | %s |\n", flowLink(f.id), goal, verdictWord(f.verdict()))
-	}
-	for _, id := range r.unstarted() {
-		r.p("| %s | — | %s |\n", flowLink(id), verdictWord(evidence.VerdictSkipped))
+		r.p("| %s | %s | %s | %s |\n", r.flowLink(id), text(id), goal, verdictWord(v))
 	}
 	r.p("\n")
 }
@@ -181,7 +262,7 @@ func (r *markdown) unstartedFlow(id string) {
 	if r.preflightFailed() {
 		why = "pre-flight failed"
 	}
-	r.p("## %s%s — %s\n\nSkipped: %s\n\n", flowAnchor(id), text(id), verdictWord(evidence.VerdictSkipped), why)
+	r.p("## %s — %s\n\nSkipped: %s\n\n", r.flowHeading(id), verdictWord(evidence.VerdictSkipped), why)
 }
 
 func (r *markdown) p(format string, args ...any) {
@@ -253,7 +334,7 @@ func (r *markdown) insecure() {
 	}
 	for _, s := range surfaces {
 		n := len(calls[s])
-		r.p("- **Insecure TLS:** surface %s skipped certificate verification on %d call%s, first %s.\n", code(s), n, plural(n), cite(calls[s][0]))
+		r.p("- **Insecure TLS:** surface %s skipped certificate verification on %d call%s, first %s.\n", code(s), n, plural(n), r.cite(calls[s][0], ""))
 	}
 }
 
@@ -266,12 +347,12 @@ func (r *markdown) findings() {
 	r.p("## Findings\n\n")
 	for _, e := range r.findingEvents {
 		fd := e.Payload.(*evidence.FindingData)
-		r.p("- ⚠️ %s%s: %s (%s)\n", anchor(e.Seq), flowLink(e.Flow), r.finding(fd), cite(e.Seq))
+		r.p("- ⚠️ %s %s: %s · %s\n", r.flowLink(e.Flow), text(e.Flow), r.finding(fd), event(e.Seq))
 		r.leftovers(fd.Leftovers)
 	}
 	for _, e := range unrecorded {
 		dr := e.Payload.(*evidence.DeferRegisteredData)
-		r.p("- ⚠️ %s: cleanup %s (registered %s) outcome unknown: %s\n", flowLink(e.Flow), r.cleanupCall(dr), cite(e.Seq), text(noOutcome))
+		r.p("- ⚠️ %s %s: cleanup %s (registered %s) outcome unknown: %s\n", r.flowLink(e.Flow), text(e.Flow), r.cleanupCall(dr), event(e.Seq), text(noOutcome))
 		r.leftovers(r.unrecordedLeftovers(e))
 	}
 	r.p("\n")
@@ -305,11 +386,43 @@ func (r *markdown) finding(fd *evidence.FindingData) string {
 	if how == "" {
 		how = string(cf.Outcome) + " at"
 	}
-	line := fmt.Sprintf("cleanup %s (registered %s) %s %s", r.cleanupCall(dr), cite(fd.Defer), how, cite(fd.Cleanup))
+	line := fmt.Sprintf("cleanup %s (registered %s) %s %s", r.cleanupCall(dr), event(fd.Defer), how, event(fd.Cleanup))
 	if cf.Error != "" {
 		line += ": " + text(oneLine(cf.Error))
 	}
+	var cites []string
+	for _, call := range r.failedIn(fd.Cleanup) {
+		cites = append(cites, r.cite(call, ""))
+	}
+	if len(cites) > 0 {
+		line += " (" + strings.Join(cites, ", ") + ")"
+	}
 	return line
+}
+
+// failedIn gives the call_started seqs of the calls that failed during
+// the cleanup that cleanup_finished at seq ends: those made after the
+// cleanup before it ended.
+func (r *markdown) failedIn(cleanup int64) []int64 {
+	f := r.flowByID[r.events[cleanup].Flow]
+	if f == nil {
+		return nil
+	}
+	var calls []int64
+	for _, e := range f.events {
+		if e.Seq >= cleanup {
+			break
+		}
+		switch d := e.Payload.(type) {
+		case *evidence.CleanupFinishedData:
+			calls = nil
+		case *evidence.CallFinishedData:
+			if e.Phase == "" && d.Error != "" {
+				calls = append(calls, d.Call)
+			}
+		}
+	}
+	return calls
 }
 
 // cleanupCall gives, as inline code, the call a registered cleanup makes.
@@ -346,11 +459,11 @@ func (r *markdown) problem(e evidence.Event, indent string) {
 	if icon != "" {
 		icon += " "
 	}
-	r.p("%s- %s%s%s: %s", indent, anchor(e.Seq), icon, pd.Severity, text(oneLine(pd.Message)))
+	r.p("%s- %s%s: %s", indent, icon, pd.Severity, text(oneLine(pd.Message)))
 	if loc := location(pd); loc != "" {
 		r.p(" at %s", code(loc))
 	}
-	r.p(" — %s (%s)\n", code(pd.Code), cite(e.Seq))
+	r.p(" — %s · %s\n", code(pd.Code), event(e.Seq))
 	if pd.Hint != "" {
 		r.p("%s  - hint: %s\n", indent, text(oneLine(pd.Hint)))
 	}
@@ -430,6 +543,12 @@ func units(f *flowEvents) (out []unit, cleanup []evidence.Event) {
 			switch e.Type {
 			case evidence.PhaseStarted, evidence.PhaseFinished:
 			case evidence.StepStarted:
+				// The engine notes work before verify's first step, then
+				// starts the implicit step that holds it.
+				if d, ok := e.Payload.(*evidence.StepStartedData); ok && d.Implicit && cur != nil && cur.kind == unitPreamble {
+					cur.kind, cur.start = unitStep, &e
+					continue
+				}
 				out = append(out, unit{kind: unitStep, start: &e})
 				cur = &out[len(out)-1]
 			case evidence.StepFinished:
@@ -463,6 +582,15 @@ func (u unit) holds(seq int64) bool {
 	return false
 }
 
+// stepTitle gives a step's title as the Steps list and its heading show
+// it; the implicit step has none.
+func (u unit) stepTitle() string {
+	if d, ok := u.start.Payload.(*evidence.StepStartedData); ok && d.Implicit {
+		return "_untitled_"
+	}
+	return text(oneLine(u.start.Step))
+}
+
 // failing gives the index of the unit a flow that did not pass stopped
 // in: the one holding its cause, else the last that ran; or -1.
 func failing(us []unit, cause *evidence.Event) int {
@@ -481,60 +609,87 @@ func failing(us []unit, cause *evidence.Event) int {
 	return -1
 }
 
-// flow writes a flow's section: its verdict and docstring, what its
-// checks expected and what they got, then the evidence, closed when the
-// flow passed.
+// flow writes a flow's section: its heading and docstring, its steps,
+// what its checks expected and what they got, then its evidence, grouped
+// to match the steps.
 func (r *markdown) flow(f *flowEvents) {
 	v := f.verdict()
-	r.p("## %s%s — %s\n\n", flowAnchor(f.id), text(f.id), verdictWord(v))
+	heading := r.flowHeading(f.id)
+	if g := leadLine(f.description()); g != "" {
+		heading += " — " + text(cut(g))
+	}
+	r.p("## %s — %s\n\n", heading, verdictWord(v))
 	r.docstring(f)
 	us, cleanup := units(f)
 	if v == evidence.VerdictSkipped {
 		ff := f.finished.Payload.(*evidence.FlowFinishedData)
-		r.p("%sSkipped: %s (%s)\n\n", anchor(f.finished.Seq), text(oneLine(ff.Reason)), cite(f.finished.Seq))
-		r.cleanup(cleanup)
+		r.p("Skipped: %s (%s)\n\n", text(oneLine(ff.Reason)), event(f.finished.Seq))
+		r.cleanup(f, cleanup)
 		return
 	}
-	r.results(f, us)
+	r.steps(us)
+	r.results(f)
 	if len(us) == 0 && len(cleanup) == 0 {
-		return
-	}
-	if v == evidence.VerdictPass {
-		r.p("<details>\n<summary>Evidence</summary>\n\n")
-		for _, u := range us {
-			r.unit(u, false)
-		}
-		r.cleanup(cleanup)
-		r.blank()
-		r.p("</details>\n\n")
 		return
 	}
 	r.p("**Evidence**\n\n")
 	cause := r.cause(f)
-	at := failing(us, cause)
-	var passed []unit
-	if at > 0 {
-		passed = us[:at]
+	at := -1
+	if v != evidence.VerdictPass {
+		at = failing(us, cause)
 	}
-	if len(passed) > 0 {
-		r.p("<details>\n<summary>%s</summary>\n\n", passedTitle(passed))
-		for _, u := range passed {
-			r.unit(u, false)
+	step := 0
+	for i, u := range us {
+		if u.kind == unitStep || u.kind == unitNotReached {
+			step++
 		}
-		r.blank()
-		r.p("</details>\n\n")
-	}
-	for i := max(at, 0); i < len(us); i++ {
-		stopped := i == at && f.finished != nil && (cause == nil || !us[i].holds(cause.Seq))
-		r.unit(us[i], stopped)
+		stopped := i == at && f.finished != nil && (cause == nil || !u.holds(cause.Seq))
+		r.unit(f, u, step, stopped)
 		if stopped {
 			r.reason(f)
 		}
 	}
-	if at < 0 && f.finished != nil {
+	if at < 0 && v != evidence.VerdictPass && f.finished != nil {
 		r.reason(f)
 	}
-	r.cleanup(cleanup)
+	r.cleanup(f, cleanup)
+}
+
+// steps writes the Steps list: a line naming what setup did, then the
+// titles of verify's steps, numbered, those not reached struck through.
+func (r *markdown) steps(us []unit) {
+	var setup []string
+	hasSetup := false
+	var list []string
+	for _, u := range us {
+		switch u.kind {
+		case unitSetup:
+			hasSetup = true
+			for _, e := range u.events {
+				if _, ok := r.exhibit[e.Seq]; ok && e.Attempt == 0 {
+					setup = append(setup, r.exhibitTitle(e))
+				}
+			}
+		case unitStep:
+			list = append(list, fmt.Sprintf("%d. %s", len(list)+1, u.stepTitle()))
+		case unitNotReached:
+			list = append(list, fmt.Sprintf("%d. ~~%s~~", len(list)+1, u.stepTitle()))
+		}
+	}
+	if !hasSetup && len(list) == 0 {
+		return
+	}
+	r.p("**Steps**\n\n")
+	if hasSetup {
+		did := "no calls"
+		if len(setup) > 0 {
+			did = strings.Join(setup, "; ")
+		}
+		r.p("Setup: %s\n\n", did)
+	}
+	if len(list) > 0 {
+		r.p("%s\n\n", strings.Join(list, "\n"))
+	}
 }
 
 // checks gives a flow's checks in run order: its expectations and polls
@@ -554,8 +709,8 @@ func checks(f *flowEvents) []evidence.Event {
 
 // results writes the Expected result list, one item per check, and the
 // Actual result list in the same numbering, ended by what stopped a flow
-// that errored or did not finish; then the steps not reached.
-func (r *markdown) results(f *flowEvents, us []unit) {
+// that errored or did not finish.
+func (r *markdown) results(f *flowEvents) {
 	cs := checks(f)
 	r.p("**Expected result**\n\n")
 	if len(cs) == 0 {
@@ -581,8 +736,8 @@ func (r *markdown) results(f *flowEvents, us []unit) {
 	}
 	switch v := f.verdict(); {
 	case v == evidence.VerdictError, v == evidence.VerdictFail && !failed:
-		prefix, indent := item()
-		r.stopped(f, prefix, indent)
+		prefix, _ := item()
+		r.stopped(f, prefix)
 	case v == "":
 		prefix, _ := item()
 		r.p("%s❔ unfinished: no flow_finished\n", prefix)
@@ -591,15 +746,6 @@ func (r *markdown) results(f *flowEvents, us []unit) {
 		r.p("_No checks._\n")
 	}
 	r.blank()
-	var skipped []string
-	for _, u := range us {
-		if u.kind == unitNotReached {
-			skipped = append(skipped, fmt.Sprintf("Step: %s (%s)", text(oneLine(u.start.Step)), cite(u.start.Seq)))
-		}
-	}
-	if len(skipped) > 0 {
-		r.p("Not reached: %s\n\n", strings.Join(skipped, ", "))
-	}
 }
 
 // expected words what a check expects: an expectation as its label and
@@ -647,6 +793,15 @@ func checkName(d *evidence.ExpectData) string {
 	return text(matcher(d))
 }
 
+// expectCite cites what backs an expectation: the exhibit of the call
+// that produced the value it judged, or the expectation's own event.
+func (r *markdown) expectCite(c evidence.Event, d *evidence.ExpectData) string {
+	if _, ok := r.exhibit[d.Call]; ok {
+		return r.cite(d.Call, c.Flow)
+	}
+	return event(c.Seq)
+}
+
 // actual writes what a check got as a list item starting with prefix,
 // with what explains a failure nested under it by indent; it says whether
 // the check passed.
@@ -654,7 +809,7 @@ func (r *markdown) actual(f *flowEvents, c evidence.Event, prefix, indent string
 	switch d := c.Payload.(type) {
 	case *evidence.ExpectData:
 		if d.OK {
-			r.p("%s✅ %s: %s (%s)\n", prefix, checkName(d), text(short(compact(d.Actual))), cite(c.Seq))
+			r.p("%s✅ %s: %s (%s)\n", prefix, checkName(d), text(short(compact(d.Actual))), r.expectCite(c, d))
 			return true
 		}
 		_, want := phraseOf(d)
@@ -662,7 +817,7 @@ func (r *markdown) actual(f *flowEvents, c evidence.Event, prefix, indent string
 			want += " "
 		}
 		want += short(compact(d.Expected))
-		r.p("%s❌ %s: got %s (expected %s) (%s)\n", prefix, checkName(d), text(short(compact(d.Actual))), text(want), cite(c.Seq))
+		r.p("%s❌ %s: got %s (expected %s) (%s)\n", prefix, checkName(d), text(short(compact(d.Actual))), text(want), r.expectCite(c, d))
 		for _, path := range d.Paths {
 			r.p("%s- %s\n", indent, text(oneLine(path)))
 		}
@@ -674,28 +829,19 @@ func (r *markdown) actual(f *flowEvents, c evidence.Event, prefix, indent string
 			r.p("%s%s\n", indent, l)
 		}
 		r.p("\n")
-		if fin := f.producer(d); fin != nil {
-			r.culpritCall(fin, indent)
-		}
 		return false
 	case *evidence.PollStartedData:
-		var pf *evidence.PollFinishedData
-		for _, e := range f.events {
-			if isPollEnd(e, c.Seq) {
-				pf = e.Payload.(*evidence.PollFinishedData)
-				break
-			}
-		}
+		pf := r.pollEnd(f, c.Seq)
 		switch {
 		case pf == nil:
-			r.p("%s❔ poll: did not finish (%s)\n", prefix, cite(c.Seq))
+			r.p("%s❔ poll: did not finish (%s)\n", prefix, r.cite(c.Seq, f.id))
 			return true
 		case pf.Outcome == evidence.PollMatched:
 			r.p("%s✅ poll: matched on attempt %d", prefix, pf.Attempts)
 			if pf.Value != "" {
 				r.p(", %s", code(pf.Value))
 			}
-			r.p(" (%s)\n", cite(c.Seq))
+			r.p(" (%s)\n", r.cite(c.Seq, f.id))
 			return true
 		}
 		icon := "❌"
@@ -709,23 +855,32 @@ func (r *markdown) actual(f *flowEvents, c evidence.Event, prefix, indent string
 		if pf.Error != "" {
 			r.p(": %s", text(oneLine(pf.Error)))
 		}
-		r.p(" (%s)\n", cite(c.Seq))
+		r.p(" (%s)\n", r.cite(c.Seq, f.id))
 		return icon != "❌"
 	}
 	return true
 }
 
+// pollEnd gives the poll_finished of the poll started at seq, or nil.
+func (r *markdown) pollEnd(f *flowEvents, seq int64) *evidence.PollFinishedData {
+	for _, e := range f.events {
+		if isPollEnd(e, seq) {
+			return e.Payload.(*evidence.PollFinishedData)
+		}
+	}
+	return nil
+}
+
 // stopped writes what ended a flow that errored, or failed with no failed
-// check, as a list item, with the call that failed nested under it.
-func (r *markdown) stopped(f *flowEvents, prefix, indent string) {
+// check, as a list item citing the exhibit of the call that failed.
+func (r *markdown) stopped(f *flowEvents, prefix string) {
 	ff := f.finished.Payload.(*evidence.FlowFinishedData)
 	cause := r.cause(f)
 	at := f.finished.Seq
-	var call *evidence.Event
 	if cause != nil {
 		at = cause.Seq
 		if cf, ok := cause.Payload.(*evidence.CallFinishedData); ok {
-			at, call = cf.Call, cause
+			at = cf.Call
 		}
 	}
 	head := "❌ fail"
@@ -735,27 +890,7 @@ func (r *markdown) stopped(f *flowEvents, prefix, indent string) {
 			head += " (" + text(string(ff.Kind)) + ")"
 		}
 	}
-	r.p("%s%s: %s (%s)\n", prefix, head, text(oneLine(ff.Reason)), cite(at))
-	if call != nil {
-		r.culpritCall(call, indent)
-	}
-}
-
-// culpritCall writes, nested by indent, the call a call_finished ends:
-// its one-line summary, cited, and its payload collapsed.
-func (r *markdown) culpritCall(fin *evidence.Event, indent string) {
-	cf := fin.Payload.(*evidence.CallFinishedData)
-	start, ok := r.events[cf.Call]
-	if !ok {
-		return
-	}
-	cs, ok := start.Payload.(*evidence.CallStartedData)
-	if !ok {
-		return
-	}
-	v := r.viewCall(start, cs)
-	r.p("%s- %s (%s)\n", indent, v.line, cite(start.Seq))
-	r.details(indent+"  ", "payload", v.body)
+	r.p("%s%s: %s (%s)\n", prefix, head, text(oneLine(ff.Reason)), r.cite(at, f.id))
 }
 
 // reason writes, on the unit where a flow stopped, its reason in full,
@@ -765,50 +900,33 @@ func (r *markdown) reason(f *flowEvents) {
 	if ff.Reason == "" {
 		return
 	}
-	r.p("- %s❌ %s (%s)\n\n", anchor(f.finished.Seq), text(oneLine(ff.Reason)), cite(f.finished.Seq))
+	r.p("- ❌ %s · %s\n\n", text(oneLine(ff.Reason)), event(f.finished.Seq))
 }
 
-// passedTitle names the units collapsed before a flow's failing one.
-func passedTitle(us []unit) string {
-	steps, setup := 0, false
-	for _, u := range us {
-		switch u.kind {
-		case unitStep:
-			steps++
-		case unitSetup:
-			setup = true
-		}
-	}
-	n := fmt.Sprintf("%d step%s", steps, plural(steps))
-	switch {
-	case setup && steps == 0:
-		return "Setup passed"
-	case setup:
-		return "Setup and " + n + " passed"
-	}
-	return n + " passed"
-}
-
-// unit writes one unit of a flow's section under its heading; stopped
-// says the flow's reason follows it.
-func (r *markdown) unit(u unit, stopped bool) {
+// unit writes one unit of a flow's evidence under its heading, numbered
+// step when it is a step; stopped says the flow's reason follows it.
+func (r *markdown) unit(f *flowEvents, u unit, step int, stopped bool) {
+	r.blank()
 	switch u.kind {
 	case unitSetup:
 		r.p("### Setup%s\n\n", endDuration(u.end))
+	case unitPreamble:
+		r.p("### Verify\n\n")
 	case unitStep:
-		title := "Before the first step"
-		if !u.start.Payload.(*evidence.StepStartedData).Implicit {
-			title = "Step: " + text(oneLine(u.start.Step))
-		}
-		r.p("### %s%s%s\n\n", anchor(u.start.Seq), title, endDuration(u.end))
-		if len(u.events) == 0 && !stopped {
-			r.p("Nothing was recorded.\n\n")
-		}
+		r.p("### Step %d: %s%s\n\n", step, u.stepTitle(), endDuration(u.end))
 	case unitNotReached:
-		r.p("### %s~~Step: %s~~ — not reached (%s)\n\n", anchor(u.start.Seq), text(oneLine(u.start.Step)), cite(u.start.Seq))
+		r.p("### ~~Step %d: %s~~ — not reached\n\n", step, u.stepTitle())
 		return
 	}
-	r.items(u.events, "")
+	before := r.b.Len()
+	r.items(f, u.events)
+	if r.b.Len() == before && !stopped {
+		if len(u.events) == 0 {
+			r.p("Nothing was recorded.\n\n")
+		} else {
+			r.p("Only checks, given under Actual result.\n\n")
+		}
+	}
 	r.blank()
 }
 
@@ -821,41 +939,34 @@ func endDuration(e *evidence.Event) string {
 	return " — " + duration(*e.DurationMS)
 }
 
-func (r *markdown) cleanup(events []evidence.Event) {
+// cleanup writes a flow's cleanups: the exhibits of each, then a line
+// with its outcome.
+func (r *markdown) cleanup(f *flowEvents, events []evidence.Event) {
 	if len(events) == 0 {
 		return
 	}
-	r.p("### Cleanup\n\n")
-	var during []evidence.Event
+	var took int64
+	timed := false
 	for _, e := range events {
-		cf, ok := e.Payload.(*evidence.CleanupFinishedData)
-		if !ok {
-			during = append(during, e)
-			continue
+		if e.Type == evidence.CleanupFinished && e.DurationMS != nil {
+			took += *e.DurationMS
+			timed = true
 		}
-		icon := "✅"
-		if cf.Outcome != evidence.CleanupOK {
-			icon = "❌"
-		}
-		name := "?"
-		if dr, ok := r.events[cf.Defer].Payload.(*evidence.DeferRegisteredData); ok {
-			name = dr.Name
-		}
-		r.p("- %s%s %s %s (registered %s)", anchor(e.Seq), icon, code(name), cf.Outcome, cite(cf.Defer))
-		if cf.Error != "" {
-			r.p(": %s", text(oneLine(cf.Error)))
-		}
-		r.p(" (%s)\n", cite(e.Seq))
-		r.items(during, "  ")
-		during = nil
 	}
-	r.items(during, "")
+	r.blank()
+	r.p("### Cleanup")
+	if timed {
+		r.p(" — %s", duration(took))
+	}
+	r.p("\n\n")
+	r.items(f, events)
 	r.blank()
 }
 
-// items writes one list item per event, indented by indent; a poll's
-// attempts and the events made during them nest under the poll.
-func (r *markdown) items(events []evidence.Event, indent string) {
+// items writes a unit's events: an exhibit for each call, log and poll,
+// a compact line for each other event, and nothing for its expectations,
+// which its Actual result gives.
+func (r *markdown) items(f *flowEvents, events []evidence.Event) {
 	for i := 0; i < len(events); i++ {
 		e := events[i]
 		if e.Type == evidence.PollStarted {
@@ -867,11 +978,11 @@ func (r *markdown) items(events []evidence.Event, indent string) {
 			if end < len(events) {
 				fin = &events[end]
 			}
-			r.poll(e, events[i+1:end], fin, indent)
+			r.poll(e, events[i+1:end], fin)
 			i = end
 			continue
 		}
-		r.item(e, indent)
+		r.item(e, true)
 	}
 }
 
@@ -880,29 +991,63 @@ func isPollEnd(e evidence.Event, poll int64) bool {
 	return ok && pf.Poll == poll
 }
 
-// poll writes a poll as one item: its last attempt shown, the earlier
-// ones collapsed.
-func (r *markdown) poll(start evidence.Event, inner []evidence.Event, fin *evidence.Event, indent string) {
+// exhibitHead writes the heading of the exhibit of the event seq, titled
+// title, marked ❌ when failed; or, inside a poll's exhibit, where seq
+// has no number of its own, title as a bold line.
+func (r *markdown) exhibitHead(seq int64, title string, failed, numbered bool) {
+	mark := ""
+	if failed {
+		mark = "❌ "
+	}
+	r.blank()
+	if !numbered {
+		r.p("**%s%s**\n\n", mark, title)
+		return
+	}
+	fn, n := r.number[r.events[seq].Flow], r.exhibit[seq]
+	r.p("#### <a id=\"f%d-e%d\"></a>%sE%d: %s\n\n", fn, n, mark, n, title)
+}
+
+// meta writes an exhibit's metadata line.
+func (r *markdown) meta(e evidence.Event, facts ...string) {
+	head := []string{"🤖 " + event(e.Seq), e.TS.UTC().Format("15:04:05")}
+	var all []string
+	for _, s := range append(head, facts...) {
+		if s != "" {
+			all = append(all, s)
+		}
+	}
+	r.p("%s\n\n", strings.Join(all, " · "))
+}
+
+// poll writes a poll as one exhibit: its last attempt in full, the
+// earlier ones collapsed.
+func (r *markdown) poll(start evidence.Event, inner []evidence.Event, fin *evidence.Event) {
 	ps := start.Payload.(*evidence.PollStartedData)
-	r.p("%s- %spoll every %s for up to %s", indent, anchor(start.Seq), text(ps.Interval), text(ps.Timeout))
-	end := ""
+	title := r.exhibitTitle(start)
+	var facts []string
+	failed := false
 	if fin != nil {
 		pf := fin.Payload.(*evidence.PollFinishedData)
-		r.p(": %s after %d attempt%s", pf.Outcome, pf.Attempts, plural(pf.Attempts))
+		title += fmt.Sprintf(": %s after %d attempt%s", pf.Outcome, pf.Attempts, plural(pf.Attempts))
+		failed = pf.Outcome != evidence.PollMatched && ps.Check
 		if fin.DurationMS != nil {
-			r.p(", %s", duration(*fin.DurationMS))
+			facts = append(facts, duration(*fin.DurationMS))
 		}
 		if pf.Value != "" {
-			r.p(", last value %s", code(pf.Value))
+			facts = append(facts, "last value "+code(pf.Value))
 		}
 		if pf.Error != "" {
-			r.p(": %s", text(oneLine(pf.Error)))
+			facts = append(facts, "❌ "+text(oneLine(pf.Error)))
 		}
-		end = anchor(fin.Seq)
 	} else {
-		r.p(": did not finish")
+		title += ": did not finish"
 	}
-	r.p(" (%s%s)\n", end, cite(start.Seq))
+	if !ps.Check {
+		facts = append(facts, "check=False")
+	}
+	r.exhibitHead(start.Seq, title, failed, true)
+	r.meta(start, facts...)
 	// Group the events by attempt; each attempt ends with its poll_attempt.
 	var attempts [][]evidence.Event
 	var cur []evidence.Event
@@ -919,189 +1064,217 @@ func (r *markdown) poll(start evidence.Event, inner []evidence.Event, fin *evide
 	if len(attempts) == 0 {
 		return
 	}
-	sub := indent + "  "
 	if len(attempts) > 1 {
 		earlier := attempts[:len(attempts)-1]
-		r.p("%s<details>\n%s<summary>%d earlier attempt%s</summary>\n\n", sub, sub, len(earlier), plural(len(earlier)))
+		r.p("<details>\n<summary>%d earlier attempt%s</summary>\n\n", len(earlier), plural(len(earlier)))
 		for _, a := range earlier {
-			r.attempt(a, sub)
+			r.attempt(a)
 		}
 		r.blank()
-		r.p("%s</details>\n\n", sub)
+		r.p("</details>\n\n")
 	}
-	r.attempt(attempts[len(attempts)-1], sub)
+	r.attempt(attempts[len(attempts)-1])
 }
 
 // attempt writes one poll attempt and, under it, the events made during it.
-func (r *markdown) attempt(events []evidence.Event, indent string) {
+func (r *markdown) attempt(events []evidence.Event) {
 	last := events[len(events)-1]
 	pa, ok := last.Payload.(*evidence.PollAttemptData)
 	if !ok {
-		r.items(events, indent)
+		for _, e := range events {
+			r.item(e, false)
+		}
 		return
 	}
 	state := "not matched"
 	if pa.Matched {
 		state = "matched"
 	}
-	r.p("%s- %sattempt %d at %s: %s", indent, anchor(last.Seq), last.Attempt, duration(pa.ElapsedMS), state)
+	r.blank()
+	r.p("_Attempt %d_ at %s: %s", last.Attempt, duration(pa.ElapsedMS), state)
 	if pa.Value != "" {
 		r.p(", value %s", code(pa.Value))
 	}
 	if pa.Failure != "" {
 		r.p(", failed: %s", text(oneLine(pa.Failure)))
 	}
-	r.p(" (%s)\n", cite(last.Seq))
-	r.items(events[:len(events)-1], indent+"  ")
+	r.p(" · %s\n\n", event(last.Seq))
+	for _, e := range events[:len(events)-1] {
+		r.item(e, false)
+	}
 }
 
-// item writes one event as a list item.
-func (r *markdown) item(e evidence.Event, indent string) {
+// item writes one event: a call or a log as an exhibit, numbered unless
+// it is inside a poll's exhibit, an expectation as nothing, and anything
+// else as a compact line.
+func (r *markdown) item(e evidence.Event, numbered bool) {
+	switch d := e.Payload.(type) {
+	case *evidence.CallStartedData:
+		r.callExhibit(e, d, numbered)
+		return
+	case *evidence.LogData:
+		r.exhibitHead(e.Seq, r.exhibitTitle(e), false, numbered)
+		r.meta(e)
+		if d.Data != nil {
+			r.p("%s\n", block("json", pretty(d.Data)))
+		}
+		return
+	case *evidence.ExpectData:
+		return
+	}
 	if e.Type == evidence.PhaseStarted || e.Type == evidence.PhaseFinished {
 		return
 	}
-	head := indent + "- " + anchor(e.Seq)
-	end := " (" + cite(e.Seq) + ")\n"
+	end := " · " + event(e.Seq) + "\n"
 	switch d := e.Payload.(type) {
-	case *evidence.CallStartedData:
-		r.call(e, d, head, indent)
 	case *evidence.CallFinishedData:
 		// Rendered with its call_started, unless that is missing.
 		if _, ok := r.events[d.Call].Payload.(*evidence.CallStartedData); !ok {
-			r.p("%scall finished without a recorded start%s", head, end)
-		}
-	case *evidence.ExpectData:
-		r.expect(d, head, end, indent)
-	case *evidence.LogData:
-		r.p("%slog: %s%s", head, text(oneLine(d.Message)), end)
-		if d.Data != nil {
-			r.details(indent+"  ", "data", block("json", pretty(d.Data)))
+			r.p("- call finished without a recorded start%s", end)
 		}
 	case *evidence.ProblemData:
-		r.problem(e, indent)
+		r.problem(e, "")
 	case *evidence.UIDData:
-		r.p("%suid %s%s", head, code(d.UID), end)
+		r.p("- uid %s%s", code(d.UID), end)
 	case *evidence.ClockData:
-		r.p("%snow is %s%s", head, d.Time.UTC().Format("2006-01-02 15:04:05.000Z"), end)
+		r.p("- now is %s%s", d.Time.UTC().Format("2006-01-02 15:04:05.000Z"), end)
 	case *evidence.DeferRegisteredData:
-		r.p("%scleanup registered: %s with %s%s", head, code(d.Name), code(compact(d.Args)), end)
+		r.p("- cleanup registered: %s%s", r.cleanupCall(d), end)
+	case *evidence.CleanupFinishedData:
+		icon := "✅"
+		if d.Outcome != evidence.CleanupOK {
+			icon = "❌"
+		}
+		call := "?"
+		if dr, ok := r.events[d.Defer].Payload.(*evidence.DeferRegisteredData); ok {
+			call = r.cleanupCall(dr)
+		}
+		r.p("- %s cleanup %s %s", icon, call, d.Outcome)
+		if d.Error != "" {
+			r.p(": %s", text(oneLine(d.Error)))
+		}
+		r.p(" · registered %s%s", event(d.Defer), end)
 	default:
-		r.p("%s%s%s", head, e.Type, end)
+		r.p("- %s%s", e.Type, end)
 	}
 }
 
-// expect writes an expectation as a phrase, e.g. "limit ≥ 1000000"; a
-// failed one carries its message, and its differing paths, in full.
-func (r *markdown) expect(d *evidence.ExpectData, head, end, indent string) {
-	icon := "✅"
-	if !d.OK {
-		icon = "❌"
-	}
-	holds, _ := phraseOf(d)
-	r.p("%s%s %s %s %s", head, icon, text(d.Label), text(holds), text(short(compact(d.Expected))))
-	if !d.OK && d.Message != "" {
-		r.p(": %s", text(oneLine(d.Message)))
-	}
-	r.p("%s", end)
-	if !d.OK {
-		for _, path := range d.Paths {
-			r.p("%s  - %s\n", indent, text(oneLine(path)))
-		}
-		if d.PathsOmitted > 0 {
-			r.p("%s  - … and %d more path%s\n", indent, d.PathsOmitted, plural(d.PathsOmitted))
-		}
-	}
-	r.details(indent+"  ", "actual", block("json", pretty(d.Actual)))
-}
-
-// callView is a call as a report shows it: one line with its outcome,
-// the call_finished that ends it, and its trimmed payload, with the key
-// that tells calls with the same payload apart.
-type callView struct {
-	line string
-	fin  *evidence.Event
-	body string
-	key  string
-}
-
-// viewCall gives how the report shows the call e starts.
-func (r *markdown) viewCall(e evidence.Event, cs *evidence.CallStartedData) callView {
-	var cf *evidence.CallFinishedData
-	var v callView
+// callExhibit writes a call as an exhibit: its title, its metadata line
+// and its body as its surface type renders it.
+func (r *markdown) callExhibit(e evidence.Event, cs *evidence.CallStartedData, numbered bool) {
+	var fin *evidence.Event
 	for _, x := range r.after(e) {
 		if d, ok := x.Payload.(*evidence.CallFinishedData); ok && d.Call == e.Seq {
-			cf, v.fin = d, &x
-			break
+			fin = &x
 		}
 	}
-	var result any
-	if cf != nil {
-		result = cf.Result
+	body := r.callBody(e)
+	failure := r.failed[e.Seq]
+	r.exhibitHead(e.Seq, r.exhibitTitle(e), failure != "", numbered)
+	facts := slices.Clone(body.Meta)
+	for i := range facts {
+		facts[i] = text(oneLine(facts[i]))
 	}
-	line := code(cs.Surface + "." + cs.Primitive)
-	if r.summarize != nil {
-		if s := r.summarize(cs.Type, cs.Primitive, cs.Args, result); s != "" {
-			line += " " + text(oneLine(s))
-		}
+	switch {
+	case fin == nil:
+		facts = append(facts, "did not finish")
+	case fin.DurationMS != nil:
+		facts = append(facts, duration(*fin.DurationMS))
 	}
 	if cs.Args["check"] == false {
-		line += ", check=False"
+		facts = append(facts, "check=False")
 	}
-	icon := "✅"
-	switch {
-	case cf == nil:
-		icon, line = "❔", line+": did not finish"
-	case cf.Error != "":
-		icon, line = "❌", line+": "+text(oneLine(cf.Error))
+	if failure != "" {
+		facts = append(facts, failure)
 	}
-	v.line = icon + " " + line
-	if v.fin != nil && v.fin.DurationMS != nil {
-		v.line += " — " + duration(*v.fin.DurationMS)
+	for _, a := range body.Artifacts {
+		facts = append(facts, fmt.Sprintf("[%s](%s)", text(a), a))
 	}
-	payload := map[string]any{"args": trimArgs(cs.Args)}
-	var jsonText string
-	if cf != nil {
-		if cf.Result != nil {
-			payload["result"], jsonText = r.trimResult(cs, cf.Result)
-		}
-		if cf.Detail != nil {
-			payload["detail"] = cf.Detail
-		}
-		if cf.Error != "" {
-			payload["error"] = cf.Error
-		}
-	}
-	v.key = compact([]any{cs.Surface, cs.Type, cs.Primitive, payload, jsonText})
-	v.body = block("json", pretty(payload))
-	if jsonText != "" {
-		v.body += "\n" + code("text") + ":\n\n" + block("json", jsonText)
-	}
-	return v
+	r.meta(e, facts...)
+	r.body(body.Blocks, failure != "")
 }
 
-// call writes a call as one line, its payload collapsed under it, or a
-// reference to the first call with the same payload.
-func (r *markdown) call(e evidence.Event, cs *evidence.CallStartedData, head, indent string) {
-	v := r.viewCall(e, cs)
-	r.p("%s%s", head, v.line)
-	finAnchor := ""
-	if v.fin != nil {
-		finAnchor = anchor(v.fin.Seq)
+// exhibitTitle gives the title of the exhibit of the event e: a call's
+// title=, else its one-line summary, else its surface and primitive; a
+// poll's or a log's as their exhibits give it.
+func (r *markdown) exhibitTitle(e evidence.Event) string {
+	switch d := e.Payload.(type) {
+	case *evidence.CallStartedData:
+		if t, ok := d.Args["title"].(string); ok && strings.TrimSpace(t) != "" {
+			return text(oneLine(t))
+		}
+		if r.summarize != nil {
+			var result any
+			for _, x := range r.after(e) {
+				if cf, ok := x.Payload.(*evidence.CallFinishedData); ok && cf.Call == e.Seq {
+					result = cf.Result
+				}
+			}
+			if s := r.summarize(d.Type, d.Primitive, d.Args, result); s != "" {
+				return text(oneLine(s))
+			}
+		}
+		return code(d.Surface + "." + d.Primitive)
+	case *evidence.PollStartedData:
+		return fmt.Sprintf("poll every %s for up to %s", text(d.Interval), text(d.Timeout))
+	case *evidence.LogData:
+		if m := oneLine(d.Message); m != "" {
+			return text(cut(m))
+		}
+		return "log"
 	}
-	if first, seen := r.payloads[v.key]; seen {
-		r.p(", same as %s (%s%s)\n", cite(first), finAnchor, cite(e.Seq))
+	return text(string(e.Type))
+}
+
+// bodyLines is how many lines an exhibit's body may have before it is
+// cut to its first shownLines, the rest collapsed.
+const (
+	bodyLines  = 60
+	shownLines = 20
+)
+
+// body writes an exhibit's blocks; a long body shows its first lines and
+// collapses the rest, unless open.
+func (r *markdown) body(blocks []surface.Block, open bool) {
+	linesOf := func(s string) []string { return strings.Split(strings.TrimSuffix(s, "\n"), "\n") }
+	total := 0
+	for _, b := range blocks {
+		total += len(linesOf(b.Text))
+	}
+	if open || total <= bodyLines {
+		for _, b := range blocks {
+			r.p("%s\n", block(b.Lang, b.Text))
+		}
 		return
 	}
-	r.payloads[v.key] = e.Seq
-	r.p(" (%s%s)\n", finAnchor, cite(e.Seq))
-	r.details(indent+"  ", "payload", v.body)
+	budget := shownLines
+	var rest []surface.Block
+	for i, b := range blocks {
+		ls := linesOf(b.Text)
+		if len(ls) <= budget {
+			r.p("%s\n", block(b.Lang, b.Text))
+			budget -= len(ls)
+			continue
+		}
+		if budget > 0 {
+			r.p("%s\n", block(b.Lang, strings.Join(ls[:budget], "\n")))
+		}
+		rest = append(append(rest, surface.Block{Lang: b.Lang, Text: strings.Join(ls[budget:], "\n")}), blocks[i+1:]...)
+		break
+	}
+	r.p("<details>\n<summary>%d more line%s</summary>\n\n", total-shownLines, plural(total-shownLines))
+	for _, b := range rest {
+		r.p("%s\n", block(b.Lang, b.Text))
+	}
+	r.p("</details>\n\n")
 }
 
-// trimArgs gives a call's args without the engine's timeout=, and
-// without check= when it is True.
+// trimArgs gives a call's args without the engine's timeout= and title=,
+// and without check= when it is True.
 func trimArgs(args map[string]any) map[string]any {
 	out := maps.Clone(args)
 	delete(out, "timeout")
+	delete(out, "title")
 	if out["check"] == true {
 		delete(out, "check")
 	}
@@ -1109,32 +1282,19 @@ func trimArgs(args map[string]any) map[string]any {
 }
 
 // trimResult gives a call's result without the fields its surface type
-// marks verbose, and, apart, its text field pretty-printed when that
-// holds a JSON object or array.
-func (r *markdown) trimResult(cs *evidence.CallStartedData, result any) (any, string) {
+// marks verbose.
+func (r *markdown) trimResult(cs *evidence.CallStartedData, result any) any {
 	fields, ok := result.(map[string]any)
-	if !ok {
-		return result, ""
+	if !ok || r.verbose == nil {
+		return result
 	}
 	out := map[string]any{}
 	for k, v := range fields {
-		if r.verbose == nil || !r.verbose(cs.Type, cs.Primitive, k) {
+		if !r.verbose(cs.Type, cs.Primitive, k) {
 			out[k] = v
 		}
 	}
-	s, ok := out["text"].(string)
-	if !ok {
-		return out, ""
-	}
-	if t := strings.TrimSpace(s); t == "" || t[0] != '{' && t[0] != '[' {
-		return out, ""
-	}
-	var b bytes.Buffer
-	if json.Indent(&b, []byte(s), "", "  ") != nil {
-		return out, ""
-	}
-	delete(out, "text")
-	return out, b.String()
+	return out
 }
 
 // after gives the events recorded after e.
@@ -1152,20 +1312,6 @@ func (r *markdown) after(e evidence.Event) []evidence.Event {
 	}
 }
 
-// details writes body collapsed under summary, indented to sit inside a
-// list item.
-func (r *markdown) details(indent, summary, body string) {
-	r.p("%s<details><summary>%s</summary>\n\n", indent, summary)
-	for _, l := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
-		if l == "" {
-			r.p("\n")
-			continue
-		}
-		r.p("%s%s\n", indent, l)
-	}
-	r.p("\n%s</details>\n\n", indent)
-}
-
 func matcher(d *evidence.ExpectData) string {
 	if d.Negated {
 		return "not_." + d.Matcher
@@ -1180,26 +1326,41 @@ func plural(n int) string {
 	return "s"
 }
 
-func anchor(seq int64) string { return fmt.Sprintf(`<a id="e%d"></a>`, seq) }
+// event names the event seq in plain text, as assay show takes it.
+func event(seq int64) string { return fmt.Sprintf("event #%d", seq) }
 
-func cite(seq int64) string { return fmt.Sprintf("[e%d](#e%d)", seq, seq) }
-
-func flowAnchor(id string) string { return fmt.Sprintf(`<a id="flow-%s"></a>`, attr(id)) }
-
-func flowLink(id string) string { return fmt.Sprintf("[%s](#flow-%s)", text(id), attr(id)) }
-
-// attr escapes s for an HTML attribute and a URL fragment alike.
-func attr(s string) string {
-	var b strings.Builder
-	for _, c := range s {
-		// Only "_" starts an escape, so no two ids escape alike.
-		if c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-./", c)) {
-			b.WriteRune(c)
-		} else {
-			fmt.Fprintf(&b, "_%x_", c)
-		}
+// cite links to the exhibit that holds the event seq, labelled E<n> from
+// inside the exhibit's flow, from, and F<m> E<n> from anywhere else; or
+// names the event when no exhibit holds it.
+func (r *markdown) cite(seq int64, from string) string {
+	n, ok := r.exhibit[seq]
+	if !ok {
+		return event(seq)
 	}
-	return b.String()
+	flow := r.events[seq].Flow
+	fn := r.number[flow]
+	label := fmt.Sprintf("E%d", n)
+	if flow != from {
+		label = fmt.Sprintf("F%d E%d", fn, n)
+	}
+	return fmt.Sprintf("[%s](#f%d-e%d)", label, fn, n)
+}
+
+// flowHeading gives the start of a flow's section heading: its anchor,
+// F-number and id.
+func (r *markdown) flowHeading(id string) string {
+	n := r.number[id]
+	return fmt.Sprintf(`<a id="f%d"></a>F%d: %s`, n, n, text(id))
+}
+
+// flowLink links to a flow's section by its F-number, or gives its id
+// when the report has no section for it.
+func (r *markdown) flowLink(id string) string {
+	n, ok := r.number[id]
+	if !ok {
+		return text(id)
+	}
+	return fmt.Sprintf("[F%d](#f%d)", n, n)
 }
 
 func duration(ms int64) string {

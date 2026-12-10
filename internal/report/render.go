@@ -35,6 +35,8 @@ func (r *markdown) callBody(e evidence.Event) callBody {
 	}
 	var out callBody
 	rec := surface.Recorded{Args: r.readBack(cs.Args, &out.Artifacts).(map[string]any)}
+	// title= names the exhibit; it is not part of the call's body.
+	delete(rec.Args, "title")
 	if cf != nil {
 		rec.Result = r.readBack(cf.Result, &out.Artifacts)
 		rec.Detail, _ = r.readBack(cf.Detail, &out.Artifacts).(map[string]any)
@@ -50,7 +52,7 @@ func (r *markdown) callBody(e evidence.Event) callBody {
 	out.Artifacts = sorted(out.Artifacts)
 	out.Blocks = []surface.Block{{Lang: "json", Text: pretty(trimArgs(cs.Args))}}
 	if cf != nil && cf.Result != nil {
-		out.Blocks = append(out.Blocks, surface.Block{Lang: "json", Text: pretty(cf.Result)})
+		out.Blocks = append(out.Blocks, surface.Block{Lang: "json", Text: pretty(r.trimResult(cs, cf.Result))})
 	}
 	return out
 }

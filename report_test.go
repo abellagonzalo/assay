@@ -81,21 +81,22 @@ func TestMarkdownReportMatchesItsGoldenFile(t *testing.T) {
 func TestReportLeadsWithTheWarningsThenTheTableThenTheFindings(t *testing.T) {
 	got := renderFixture(t, "completed")
 	last := -1
-	for _, h := range []string{"# QA report: run 20261204-164137-krfr", "> [!WARNING]", "| Flow | Goal | Verdict |", "## Findings", "## <a id=\"flow-", "<sub>Payloads are trimmed"} {
+	for _, h := range []string{"# QA report: run 20261204-164137-krfr", "> [!WARNING]", "| # | Flow | Goal | Verdict |", "## Findings", "## <a id=\"f1\">", "<sub>Exhibits leave out"} {
 		i := strings.Index(got, h)
 		if i <= last {
 			t.Fatalf("want %q after the sections before it, got it at %d:\n%s", h, i, got)
 		}
 		last = i
 	}
-	findings := got[strings.Index(got, "## Findings"):strings.Index(got, "## <a id=\"flow-")]
+	findings := got[strings.Index(got, "## Findings"):strings.Index(got, "## <a id=\"f1\">")]
 	if !strings.Contains(findings, "ord-20261204-164137-krfr-94468f-1") {
 		t.Errorf("findings section does not list the leftover:\n%s", findings)
 	}
 }
 
 // TestEveryFlowIsInTheTableOnceLinkedToItsSection checks each flow
-// run_started names has one table row, linking to a section that exists.
+// run_started names has one table row, numbered in its order, linking to
+// a section that exists.
 func TestEveryFlowIsInTheTableOnceLinkedToItsSection(t *testing.T) {
 	for _, name := range []string{"completed", "preflight_failed"} {
 		got := renderFixture(t, name)
@@ -103,21 +104,23 @@ func TestEveryFlowIsInTheTableOnceLinkedToItsSection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range run.Events[0].Payload.(*evidence.RunStartedData).Flows {
-			row := regexp.MustCompile(`(?m)^\| \[` + regexp.QuoteMeta(id) + `\]\(#flow-` + regexp.QuoteMeta(id) + `\) \|`)
-			if n := len(row.FindAllString(got, -1)); n != 1 {
-				t.Errorf("%s: flow %s has %d table rows, want 1", name, id, n)
+		for i, id := range run.Events[0].Payload.(*evidence.RunStartedData).Flows {
+			n := i + 1
+			row := regexp.MustCompile(fmt.Sprintf(`(?m)^\| \[F%d\]\(#f%d\) \| %s \|`, n, n, regexp.QuoteMeta(id)))
+			if rows := len(row.FindAllString(got, -1)); rows != 1 {
+				t.Errorf("%s: flow %s has %d table rows as F%d, want 1", name, id, rows, n)
 			}
-			if !strings.Contains(got, `<a id="flow-`+id+`"></a>`) {
-				t.Errorf("%s: flow %s has no section to link to", name, id)
+			if !strings.Contains(got, fmt.Sprintf(`<a id="f%d"></a>F%d: %s`, n, n, id)) {
+				t.Errorf("%s: flow %s has no section F%d to link to", name, id, n)
 			}
 		}
 	}
 }
 
-// TestEveryCallAndExpectationCarriesItsAnchor checks every call_started
-// and expect event of the fixture has an anchor and is cited.
-func TestEveryCallAndExpectationCarriesItsAnchor(t *testing.T) {
+// TestEveryCallIsAnExhibitNamingItsEvent checks every call_started of
+// the fixture outside a poll has one exhibit, whose metadata names its
+// event, and that no expectation is repeated in the evidence.
+func TestEveryCallIsAnExhibitNamingItsEvent(t *testing.T) {
 	got := renderFixture(t, "completed")
 	run, err := evidence.ReadRun(filepath.Join("testdata", "report", "completed"))
 	if err != nil {
@@ -125,27 +128,26 @@ func TestEveryCallAndExpectationCarriesItsAnchor(t *testing.T) {
 	}
 	n := 0
 	for _, e := range run.Events {
-		if e.Type != evidence.CallStarted && e.Type != evidence.Expect {
+		if e.Type != evidence.CallStarted || e.Attempt > 0 {
 			continue
 		}
 		n++
-		anchor := fmt.Sprintf(`<a id="e%d"></a>`, e.Seq)
-		if strings.Count(got, anchor) != 1 {
-			t.Errorf("%s e%d: want exactly one %s in the report", e.Type, e.Seq, anchor)
-		}
-		line := regexp.MustCompile(regexp.QuoteMeta(anchor) + `[^\n]*\be` + fmt.Sprint(e.Seq) + `\b`)
-		if !line.MatchString(got) {
-			t.Errorf("%s e%d: its line does not cite e%d", e.Type, e.Seq, e.Seq)
+		exhibit := regexp.MustCompile(`(?m)^#### <a id="f\d+-e\d+"></a>.*\n\n🤖 event #` + fmt.Sprint(e.Seq) + ` · `)
+		if len(exhibit.FindAllString(got, -1)) != 1 {
+			t.Errorf("call e%d: want exactly one exhibit naming event #%d", e.Seq, e.Seq)
 		}
 	}
-	if n != 7 {
-		t.Fatalf("fixture has %d calls and expectations, want 7", n)
+	if n != 3 {
+		t.Fatalf("fixture has %d calls outside polls, want 3", n)
+	}
+	if strings.Contains(got, "✅ stdout contains") {
+		t.Errorf("an expectation is repeated in the evidence:\n%s", got)
 	}
 }
 
 func TestPreflightFailureReportListsTheProblemsAndSkipsEveryFlow(t *testing.T) {
 	got := renderFixture(t, "preflight_failed")
-	for _, want := range []string{"no_environment", "missing_docstring", "short_secret", "> - ⛔ pre-flight failed", "| [x](#flow-x) | — | ⏭️ skipped |"} {
+	for _, want := range []string{"no_environment", "missing_docstring", "short_secret", "> - ⛔ pre-flight failed", "| [F1](#f1) | x | — | ⏭️ skipped |"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report does not mention %q:\n%s", want, got)
 		}
@@ -226,7 +228,7 @@ func actualResult(t *testing.T, flowSrc string) string {
 	return section
 }
 
-func TestActualResultNestsTheCallThatProducedTheValue(t *testing.T) {
+func TestActualResultCitesTheExhibitOfTheCallThatProducedTheValue(t *testing.T) {
 	got := actualResult(t, `"""Greets."""
 
 def verify(ctx, shell):
@@ -235,12 +237,12 @@ def verify(ctx, shell):
     shell.run(["echo", "unrelated"])
     expect(res.stdout, "greeting").to_equal("bye\n")
 `)
-	if !strings.Contains(got, "`shell.run` run [echo hi]") || strings.Contains(got, "unrelated") {
-		t.Errorf("Actual result = %s\nwant the echo hi call nested, not echo unrelated", got)
+	if !strings.Contains(got, "([E1](#f1-e1))") || strings.Contains(got, "E2") {
+		t.Errorf("Actual result = %s\nwant it to cite E1, the echo hi call, not E2, echo unrelated", got)
 	}
 }
 
-func TestActualResultNestsNoCallForALiteral(t *testing.T) {
+func TestActualResultCitesNoCallForALiteral(t *testing.T) {
 	got := actualResult(t, `"""Greets."""
 
 def setup(ctx, shell):
@@ -250,7 +252,7 @@ def verify(ctx, shell, data):
     ctx.step("Judge")
     expect("hello", "greeting").to_equal("bye")
 `)
-	if strings.Contains(got, "`shell.run`") {
-		t.Errorf("Actual result = %s\nwant no call nested", got)
+	if strings.Contains(got, "[E") {
+		t.Errorf("Actual result = %s\nwant no exhibit cited", got)
 	}
 }

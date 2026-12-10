@@ -47,11 +47,16 @@ const (
 	redactHint  = `pass a list of key names, such as redact=["session"]`
 )
 
+// titleParam is the engine's title= on every primitive: the call's title
+// in reports.
+var titleParam = surface.Param{Name: "title", Kind: surface.String}
+
 // engineParams are the parameters the engine adds to every primitive.
 var engineParams = []surface.Param{
 	{Name: "check", Kind: surface.Bool},
 	timeoutParam,
 	redactParam,
+	titleParam,
 }
 
 // primitiveParams gives the parameters a call of p takes, the engine's

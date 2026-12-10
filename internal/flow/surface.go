@@ -101,7 +101,8 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	params := append(slices.Clone(p.Params),
 		surface.Param{Name: "check", Kind: surface.Bool},
 		surface.Param{Name: "timeout", Kind: surface.Duration},
-		surface.Param{Name: "redact", Kind: surface.Any})
+		surface.Param{Name: "redact", Kind: surface.Any},
+		titleParam)
 	goArgs, err := unpack(name, params, len(p.Params), args, kwargs)
 	if err != nil {
 		return nil, err
@@ -128,6 +129,8 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	delete(goArgs, "check")
 	delete(goArgs, "timeout")
 	delete(goArgs, "redact")
+	title, titled := goArgs["title"].(string)
+	delete(goArgs, "title")
 	if p.Check != nil {
 		if err := p.Check(v.s.Config); err != nil {
 			return nil, &callError{verdict: evidence.VerdictError, kind: evidence.KindAuthor, msg: fmt.Sprintf("%s: %s cannot be used with this binding: %v", where, name, err)}
@@ -139,6 +142,9 @@ func (v *surfaceValue) call(thread *starlark.Thread, p *surface.Primitive, args 
 	recorded := map[string]any{"check": check, "timeout": timeout.String()}
 	if keys != nil {
 		recorded["redact"] = redactArg
+	}
+	if titled {
+		recorded["title"] = title
 	}
 	for k, a := range goArgs {
 		recorded[k] = toEvidence(a)

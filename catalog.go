@@ -79,6 +79,7 @@ func (p *Project) Catalog() ([]byte, error) {
 			s := p.cfg.Surfaces[name]
 			fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", name, s.Type.Name, cell(s.Description))
 		}
+		b.WriteString("\nEvery primitive also takes the engine's `check=`, `timeout=`, `redact=` and `title=`; see `assay reference`.\n")
 	}
 
 	b.WriteString("\n## Environments\n\n")

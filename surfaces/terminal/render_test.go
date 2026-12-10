@@ -84,3 +84,18 @@ func TestRenderOfACallWithNoResultShowsTheCommandAlone(t *testing.T) {
 		t.Errorf("got %#v, want %#v", got, want)
 	}
 }
+
+func TestSummaryIsTheCommandAsAShellWouldRunIt(t *testing.T) {
+	summary := terminal.Type.Primitives[0].Summary
+	for _, tc := range []struct {
+		cmd  any
+		want string
+	}{
+		{"echo hi && false", "$ echo hi && false"},
+		{[]any{"echo", "hello world", "x"}, "$ echo 'hello world' x"},
+	} {
+		if got := summary(map[string]any{"cmd": tc.cmd}, nil); got != tc.want {
+			t.Errorf("summary of %v = %q, want %q", tc.cmd, got, tc.want)
+		}
+	}
+}

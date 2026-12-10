@@ -65,7 +65,7 @@ var Type = surface.Type{
 		},
 		Returns: CommandResult,
 		Func:    run,
-		Summary: func(args map[string]any, _ any) string { return fmt.Sprintf("run %v", args["cmd"]) },
+		Summary: func(args map[string]any, _ any) string { return "$ " + commandLine(args["cmd"]) },
 		Render:  render,
 	}},
 }
@@ -252,19 +252,7 @@ func fromJSON(v any) any {
 // repo root.
 func render(r surface.Recorded) surface.Rendering {
 	var b strings.Builder
-	b.WriteString("$ ")
-	switch cmd := r.Args["cmd"].(type) {
-	case string:
-		b.WriteString(cmd)
-	case []any:
-		for i, a := range cmd {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			b.WriteString(shellQuote(fmt.Sprint(a)))
-		}
-	}
-	b.WriteByte('\n')
+	b.WriteString("$ " + commandLine(r.Args["cmd"]) + "\n")
 	var meta []string
 	if res, ok := r.Result.(surface.Value); ok {
 		stdout, _ := res.Fields["stdout"].(string)
@@ -285,6 +273,22 @@ func render(r surface.Recorded) surface.Rendering {
 		meta = append(meta, "cwd "+cwd)
 	}
 	return surface.Rendering{Blocks: []surface.Block{{Lang: "console", Text: b.String()}}, Meta: meta}
+}
+
+// commandLine gives a command as a shell would run it: a string as it
+// is, an argv list shell-quoted onto one line.
+func commandLine(cmd any) string {
+	switch cmd := cmd.(type) {
+	case string:
+		return cmd
+	case []any:
+		parts := make([]string, len(cmd))
+		for i, a := range cmd {
+			parts[i] = shellQuote(fmt.Sprint(a))
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
 }
 
 // writeOutput writes a stream's output, ending it with a newline.
