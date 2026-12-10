@@ -56,6 +56,7 @@ Dispatch a subagent with `briefs/test-data.md`, passing the draft cases, the cho
 
 Write one flow per unblocked case under `<project dir>/flows/`, then run `assay check` (it touches no environment). Fix every problem it reports.
 
+- Give each flow's docstring the case's goal as its first line, then its `Requirement:`, `Pre-conditions:` and `Test data:` sections from the plan, and `Notes:` for anything a reviewer needs; the report shows them before the steps.
 - Pin stable reference data as a literal with a comment naming its source. Query volatile data in `setup`.
 - Anything a flow creates gets `ctx.defer` cleanup right after the create. Prefer flow-created data for anything the flow writes.
 - Mask PII in comments and register sensitive values with `ctx.redact`.

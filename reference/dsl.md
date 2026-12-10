@@ -5,7 +5,18 @@ Flows are Starlark, one per file under `.assay/flows/`. A flow's id is its path 
 ### Flow shape
 
 ```python
-"""One sentence on what the flow checks."""
+"""One sentence on what the flow checks.
+
+Requirement: What the system should do, as the ticket states it
+
+Pre-conditions:
+- What must hold before the flow runs
+
+Test data:
+- The fixed data the flow uses
+
+Notes: Anything else a reader needs
+"""
 
 flow(timeout = "5m", tags = ["smoke"])   # optional, at most once, literals only
 
@@ -17,7 +28,7 @@ def verify(ctx, api, db, data):          # required; data is setup's return valu
     expect(1, "one").to_equal(1)
 ```
 
-- The module docstring is required: it is the flow's description.
+- The module docstring is required. Its first paragraph is the flow's goal, shown in the report's table and heading. After it come optional sections, in the report before the steps: each a line `Heading:` then inline text, a paragraph or `- ` items. The headings are exactly `Requirement`, `Pre-conditions`, `Test data` and `Notes`; any other `Word:` opening a paragraph is the warning `unknown_doc_section`. The report adds each uid minted and each `ctx.now()` taken in `setup` to Test data, and gives Notes for a skipped flow too.
 - `setup(ctx, <surfaces…>)` prepares data. `verify(ctx, <surfaces…>, data)` judges the system; `data` is the reserved name for what `setup` returned (use `struct(...)` for several items) and is absent when `setup` is.
 - A phase names the surfaces it uses as parameters, after `ctx`. They must be declared in config. `data` and `secrets` are reserved and cannot be surface names.
 - The header `flow(timeout=, tags=)` takes literals. Write it on its own line; `flow = flow(...)` hides it.

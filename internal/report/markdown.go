@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/flowdoc"
 	"github.com/abellagonzalo/assay/surface"
 )
 
@@ -218,7 +219,7 @@ func (r *markdown) table() {
 	for _, id := range r.order {
 		goal, v := "—", evidence.VerdictSkipped
 		if f := r.flowByID[id]; f != nil {
-			if g := leadLine(f.description()); g != "" {
+			if g := f.doc().Goal; g != "" {
 				goal = text(cut(g))
 			}
 			v = f.verdict()
@@ -228,30 +229,82 @@ func (r *markdown) table() {
 	r.p("\n")
 }
 
-// leadLine gives the first non-blank line of s, trimmed.
-func leadLine(s string) string {
-	for _, l := range strings.Split(s, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			return l
+// docSections writes, under a flow's heading, the prose of its docstring
+// after the goal, then its sections: the Requirement, the Pre-conditions
+// numbered, the Test data, with each uid setup minted and each clock it
+// pinned after the author's items, and the Notes. Sections the author
+// left out, and Test data when setup recorded nothing either, are left out.
+func (r *markdown) docSections(f *flowEvents, d flowdoc.Doc) {
+	for _, p := range d.Prose {
+		r.p("%s\n\n", text(p))
+	}
+	inline := func(label string, s flowdoc.Section) {
+		switch {
+		case len(s.Items) > 0:
+			r.p("**%s**\n\n", label)
+			for _, it := range s.Items {
+				r.p("- %s\n", text(it))
+			}
+			r.p("\n")
+		case s.Text != "":
+			r.p("**%s:** %s\n\n", label, paragraphs(s.Text))
 		}
 	}
-	return ""
+	list := func(label string, items []string, numbered bool) {
+		if len(items) == 0 {
+			return
+		}
+		r.p("**%s**\n\n", label)
+		for i, it := range items {
+			if numbered {
+				r.p("%d. %s\n", i+1, it)
+			} else {
+				r.p("- %s\n", it)
+			}
+		}
+		r.p("\n")
+	}
+	inline(flowdoc.Requirement, d.Sections[flowdoc.Requirement])
+	list(flowdoc.Preconditions, texts(d.Sections[flowdoc.Preconditions]), true)
+	data := texts(d.Sections[flowdoc.TestData])
+	for _, e := range f.setupRecords() {
+		switch p := e.Payload.(type) {
+		case *evidence.UIDData:
+			data = append(data, "uid "+code(p.Prefix)+" → "+code(p.UID))
+		case *evidence.ClockData:
+			data = append(data, "clock → "+code(clock(p)))
+		}
+	}
+	list(flowdoc.TestData, data, false)
+	inline(flowdoc.Notes, d.Sections[flowdoc.Notes])
 }
 
-// docstring writes a flow's docstring in full as a quote, if it has one.
-func (r *markdown) docstring(f *flowEvents) {
-	d := strings.TrimSpace(f.description())
-	if d == "" {
-		return
+// clock gives the time a clock event recorded, in UTC to the millisecond.
+func clock(d *evidence.ClockData) string {
+	return d.Time.UTC().Format("2006-01-02 15:04:05.000Z")
+}
+
+// texts gives a section's items, or its text as one item, escaped for
+// Markdown.
+func texts(s flowdoc.Section) []string {
+	var out []string
+	for _, it := range s.Items {
+		out = append(out, text(it))
 	}
-	for _, l := range strings.Split(d, "\n") {
-		if l = strings.TrimSpace(l); l == "" {
-			r.p(">\n")
-		} else {
-			r.p("> %s\n", text(l))
-		}
+	if len(out) == 0 && s.Text != "" {
+		out = append(out, paragraphs(s.Text))
 	}
-	r.p("\n")
+	return out
+}
+
+// paragraphs gives text of blank-line separated paragraphs on one line,
+// escaped for Markdown, so it can follow a label or start a list item.
+func paragraphs(s string) string {
+	var out []string
+	for _, p := range strings.Split(s, "\n\n") {
+		out = append(out, text(p))
+	}
+	return strings.Join(out, " ")
 }
 
 // unstartedFlow writes the section of a flow run_started names that never
@@ -615,11 +668,12 @@ func failing(us []unit, cause *evidence.Event) int {
 func (r *markdown) flow(f *flowEvents) {
 	v := f.verdict()
 	heading := r.flowHeading(f.id)
-	if g := leadLine(f.description()); g != "" {
-		heading += " — " + text(cut(g))
+	d := f.doc()
+	if d.Goal != "" {
+		heading += " — " + text(cut(d.Goal))
 	}
 	r.p("## %s — %s\n\n", heading, verdictWord(v))
-	r.docstring(f)
+	r.docSections(f, d)
 	us, cleanup := units(f)
 	if v == evidence.VerdictSkipped {
 		ff := f.finished.Payload.(*evidence.FlowFinishedData)
@@ -1137,7 +1191,7 @@ func (r *markdown) item(e evidence.Event, numbered bool) {
 	case *evidence.UIDData:
 		r.p("- uid %s%s", code(d.UID), end)
 	case *evidence.ClockData:
-		r.p("- now is %s%s", d.Time.UTC().Format("2006-01-02 15:04:05.000Z"), end)
+		r.p("- now is %s%s", clock(d), end)
 	case *evidence.DeferRegisteredData:
 		r.p("- cleanup registered: %s%s", r.cleanupCall(d), end)
 	case *evidence.CleanupFinishedData:

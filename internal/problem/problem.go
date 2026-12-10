@@ -63,6 +63,7 @@ const (
 
 	// Flow structure.
 	MissingDocstring  Code = "missing_docstring"
+	UnknownDocSection Code = "unknown_doc_section"
 	MissingVerify     Code = "missing_verify"
 	ReservedFunction  Code = "reserved_function"
 	BadPhaseParams    Code = "bad_phase_params"
@@ -189,6 +190,7 @@ var Registry = []Info{
 	{UndefinedName, e, "a name that is neither defined, loaded nor predeclared"},
 	{InvalidCode, e, "code the Starlark resolver rejects"},
 	{MissingDocstring, e, "the flow does not start with a docstring describing what it checks"},
+	{UnknownDocSection, w, "a paragraph of the flow's docstring opens with a Word: heading other than Requirement, Pre-conditions, Test data or Notes"},
 	{MissingVerify, e, "the flow defines no verify(ctx, ...) function"},
 	{ReservedFunction, e, "a function named teardown or run, which flows do not have"},
 	{BadPhaseParams, e, "setup or verify does not take ctx then plain surface names"},

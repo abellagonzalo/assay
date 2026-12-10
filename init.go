@@ -51,7 +51,12 @@ const starterGitignore = `config.local.yaml
 runs/
 `
 
-const starterFlow = `"""The shell is reachable and answers."""
+const starterFlow = `"""The shell is reachable and answers.
+
+Requirement: The shell runs a command and gives back its output
+
+Notes: A starter flow from assay init; replace it with your own.
+"""
 
 def verify(ctx, shell):
     ctx.step("Run a command")

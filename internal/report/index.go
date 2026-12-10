@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/flowdoc"
 	"github.com/abellagonzalo/assay/internal/leftover"
 )
 
@@ -42,6 +43,24 @@ func (f *flowEvents) description() string {
 		return ""
 	}
 	return f.started.Payload.(*evidence.FlowStartedData).Description
+}
+
+// doc gives the flow's docstring, parsed.
+func (f *flowEvents) doc() flowdoc.Doc {
+	d, _ := flowdoc.Parse(f.description())
+	return d
+}
+
+// setupRecords gives the uid and clock events of the flow's setup, in
+// order: the test data the engine recorded there.
+func (f *flowEvents) setupRecords() []evidence.Event {
+	var out []evidence.Event
+	for _, e := range f.events {
+		if e.Phase == "setup" && (e.Type == evidence.UID || e.Type == evidence.Clock) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // verdict gives the flow's verdict, or "" when it did not finish.

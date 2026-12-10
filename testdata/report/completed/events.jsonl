@@ -14,7 +14,7 @@
 {"seq":14,"ts":"2026-12-04T16:41:37.379167Z","type":"cleanup_finished","flow":"a/fail","duration_ms":0,"defer":7,"outcome":"cleanup_failed","error":".assay/flows/a/fail.star:4:9: fail: HTTP 500"}
 {"seq":15,"ts":"2026-12-04T16:41:37.379177Z","type":"finding","flow":"a/fail","message":"cleanup `boom(\"ord-20261204-164137-krfr-94468f-1\")` failed: .assay/flows/a/fail.star:4:9: fail: HTTP 500","defer":7,"cleanup":14,"outcome":"cleanup_failed","leftovers":["ord-20261204-164137-krfr-94468f-1"]}
 {"seq":16,"ts":"2026-12-04T16:41:37.37919Z","type":"flow_finished","flow":"a/fail","duration_ms":0,"verdict":"fail","reason":"expectation \"list\" failed: $[?]: expected \"c\", got none of \"a\", \"b\""}
-{"seq":17,"ts":"2026-12-04T16:41:37.385977Z","type":"flow_started","flow":"a/pass","description":"Passes.","seed":"59be189d"}
+{"seq":17,"ts":"2026-12-04T16:41:37.385977Z","type":"flow_started","flow":"a/pass","description":"Passes.\n\nRequirement: Echo prints what it is given\n\nPre-conditions:\n- The shell has echo\n\nTest data:\n- The word hello\n\nNotes: The poll waits for the health check.","seed":"59be189d"}
 {"seq":18,"ts":"2026-12-04T16:41:37.386002Z","type":"phase_started","flow":"a/pass","phase":"setup"}
 {"seq":19,"ts":"2026-12-04T16:41:37.386010Z","type":"uid","flow":"a/pass","phase":"setup","uid":"cust-20261204-164137-krfr-da8470-1","prefix":"cust"}
 {"seq":20,"ts":"2026-12-04T16:41:37.386017Z","type":"defer_registered","flow":"a/pass","phase":"setup","name":"ctx.log","args":["cust-20261204-164137-krfr-da8470-1"],"file":".assay/flows/a/pass.star","line":4,"col":14}

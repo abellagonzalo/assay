@@ -14,6 +14,7 @@ import (
 	"go.starlark.net/syntax"
 
 	"github.com/abellagonzalo/assay/evidence"
+	"github.com/abellagonzalo/assay/internal/flowdoc"
 	"github.com/abellagonzalo/assay/internal/problem"
 	"github.com/abellagonzalo/assay/internal/record"
 	"github.com/abellagonzalo/assay/internal/redact"
@@ -110,11 +111,13 @@ func Load(id string, l Layout, path string, surfaces Surfaces) (*Flow, Uses, []e
 		return nil, Uses{}, nil, err
 	}
 	h := c.readHeader(hf)
-	desc, ok := docstring(tree)
-	if !ok {
+	desc, lit := docstring(tree)
+	if lit == nil {
 		c.add(problem.MissingDocstring, syntax.MakePosition(&file, 1, 1),
 			fmt.Sprintf("flow %s has no module docstring", id),
 			`start the file with a """…""" string that describes what the flow checks`)
+	} else {
+		c.checkDocSections(lit)
 	}
 	c.checkFunctions(tree)
 	setup := c.phaseParams(tree, setupPhase)
@@ -260,22 +263,37 @@ func (c *checker) phaseParams(f *syntax.File, phase string) []param {
 	return nil
 }
 
-// docstring returns the module docstring: a string literal as the file's
-// first statement.
-func docstring(f *syntax.File) (string, bool) {
+// docstring returns the module docstring, trimmed, and its literal: a
+// string literal as the file's first statement. The literal is nil when
+// there is none or it is blank.
+func docstring(f *syntax.File) (string, *syntax.Literal) {
 	if len(f.Stmts) == 0 {
-		return "", false
+		return "", nil
 	}
 	stmt, ok := f.Stmts[0].(*syntax.ExprStmt)
 	if !ok {
-		return "", false
+		return "", nil
 	}
 	lit, ok := stmt.X.(*syntax.Literal)
 	if !ok || lit.Token != syntax.STRING {
-		return "", false
+		return "", nil
 	}
 	s := strings.TrimSpace(lit.Value.(string))
-	return s, s != ""
+	if s == "" {
+		return "", nil
+	}
+	return s, lit
+}
+
+// checkDocSections warns of each paragraph of the module docstring that
+// opens with a heading other than the sections flowdoc knows.
+func (c *checker) checkDocSections(lit *syntax.Literal) {
+	_, unknown := flowdoc.Parse(lit.Value.(string))
+	for _, u := range unknown {
+		c.add(problem.UnknownDocSection, syntax.MakePosition(&c.file, lit.TokenPos.Line+int32(u.Line), int32(u.Col)),
+			fmt.Sprintf("the docstring's paragraph headed %q is not a section", u.Heading+":"),
+			"the sections are "+strings.Join(flowdoc.Headings, ", ")+", each a line Heading: then text, a paragraph or - items; reword the paragraph so it does not open with Word:, or use one of them")
+	}
 }
 
 // Result is how a flow's run ended: its verdict and, unless it passed, the

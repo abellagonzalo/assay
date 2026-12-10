@@ -127,14 +127,14 @@ func TestFlowHeadingGivesItsNumberIdGoalAndVerdict(t *testing.T) {
 	}
 }
 
-func TestSummaryTableGoalIsTheDocstringsFirstLine(t *testing.T) {
+func TestGoalIsTheDocstringsFirstParagraphAndItsProseFollowsTheHeading(t *testing.T) {
 	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a","description":"Checks the limit.\n\nMore detail."}
 {"seq":3,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"pass"}`, finished)
 	if !strings.Contains(got, "| [F1](#f1) | g/a | Checks the limit. | ✅ pass |\n") {
 		t.Errorf("goal is not the docstring's first line:\n%s", got)
 	}
-	if !strings.Contains(got, "> Checks the limit.\n>\n> More detail.\n") {
-		t.Errorf("the section does not give the full docstring:\n%s", got)
+	if !strings.Contains(got, "— Checks the limit. — ✅ pass\n\nMore detail.\n\n") || strings.Contains(got, "> Checks the limit.") {
+		t.Errorf("the section does not give the docstring's prose after its goal, unquoted:\n%s", got)
 	}
 	if !strings.Contains(render(t, started, passA, finished), "| [F1](#f1) | g/a | — | ✅ pass |\n") {
 		t.Errorf("a flow without a docstring has no — goal")
@@ -183,7 +183,7 @@ func TestCheckWithoutALabelIsNamedByWhereItIs(t *testing.T) {
 func TestFailingFlowGivesItsStepsAndExpectedAndActualResults(t *testing.T) {
 	got := fixture(t, "completed")
 	section := got[strings.Index(got, `<a id="f1">`):strings.Index(got, `<a id="f2">`)]
-	want := "F1: a/fail — Fails. — ❌ fail\n\n> Fails.\n\n" +
+	want := "F1: a/fail — Fails. — ❌ fail\n\n" +
 		"**Steps**\n\n1. _untitled_\n2. Check\n3. ~~Later~~\n\n" +
 		"**Expected result**\n\n1. list: contains \"c\"\n\n" +
 		"**Actual result**\n\n1. ❌ list: got [\"a\",\"b\"] (expected to contain \"c\") (event #10)\n\n" +
@@ -196,7 +196,11 @@ func TestFailingFlowGivesItsStepsAndExpectedAndActualResults(t *testing.T) {
 func TestPassingFlowGivesItsResultsAndItsEvidenceOpen(t *testing.T) {
 	got := fixture(t, "completed")
 	section := got[strings.Index(got, `<a id="f2">`):strings.Index(got, `<a id="f3">`)]
-	want := "F2: a/pass — Passes. — ✅ pass\n\n> Passes.\n\n" +
+	want := "F2: a/pass — Passes. — ✅ pass\n\n" +
+		"**Requirement:** Echo prints what it is given\n\n" +
+		"**Pre-conditions**\n\n1. The shell has echo\n\n" +
+		"**Test data**\n\n- The word hello\n- uid `cust` → `cust-20261204-164137-krfr-da8470-1`\n\n" +
+		"**Notes:** The poll waits for the health check.\n\n" +
 		"**Steps**\n\nSetup: Create the customer\n\n1. Echo\n\n" +
 		"**Expected result**\n\n1. stdout: contains \"hello\"\n2. poll every 1ms for up to 30s matches\n\n" +
 		"**Actual result**\n\n1. ✅ stdout: \"hello\\n\" ([E2](#f2-e2))\n" +
@@ -360,7 +364,7 @@ func TestErrorWithoutACauseEventShowsTheReasonOnTheStepItStopped(t *testing.T) {
 
 func TestSkippedFlowSectionGivesItsReason(t *testing.T) {
 	got := fixture(t, "completed")
-	want := "## <a id=\"f4\"></a>F4: c/skip — Needs the database. — ⏭️ skipped\n\n> Needs the database.\n\nSkipped: surface \"db\" is not bound in environment \"local\" (event #52)\n"
+	want := "## <a id=\"f4\"></a>F4: c/skip — Needs the database. — ⏭️ skipped\n\nSkipped: surface \"db\" is not bound in environment \"local\" (event #52)\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("want\n%sgot:\n%s", want, got)
 	}

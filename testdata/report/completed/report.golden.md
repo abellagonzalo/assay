@@ -21,8 +21,6 @@ Flows from: `8489a7e2c1f0b9d3a4e5f60718293a4b5c6d7e8f` (local checkout, uncommit
 
 ## <a id="f1"></a>F1: a/fail — Fails. — ❌ fail
 
-> Fails.
-
 **Steps**
 
 1. _untitled_
@@ -65,7 +63,18 @@ Only checks, given under Actual result.
 
 ## <a id="f2"></a>F2: a/pass — Passes. — ✅ pass
 
-> Passes.
+**Requirement:** Echo prints what it is given
+
+**Pre-conditions**
+
+1. The shell has echo
+
+**Test data**
+
+- The word hello
+- uid `cust` → `cust-20261204-164137-krfr-da8470-1`
+
+**Notes:** The poll waits for the health check.
 
 **Steps**
 
@@ -184,8 +193,6 @@ up
 
 ## <a id="f3"></a>F3: b/err — Errors \| with a pipe. — ⚠️ error
 
-> Errors \| with a pipe.
-
 **Steps**
 
 1. Run
@@ -212,8 +219,6 @@ $ echo '```' && false
 ````
 
 ## <a id="f4"></a>F4: c/skip — Needs the database. — ⏭️ skipped
-
-> Needs the database.
 
 Skipped: surface "db" is not bound in environment "local" (event #52)
 
