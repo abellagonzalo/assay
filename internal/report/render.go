@@ -23,7 +23,8 @@ type callBody struct {
 // callBody renders the call e starts through its surface type's render
 // hook, with every value stored as an artifact read back. A surface type
 // without a hook, or a hook that gives no blocks, gets the call's args
-// and result as pretty-printed JSON.
+// and result as pretty-printed JSON, as recorded, with the paths of its
+// artifacts.
 func (r *markdown) callBody(e evidence.Event) callBody {
 	cs := e.Payload.(*evidence.CallStartedData)
 	var cf *evidence.CallFinishedData
@@ -42,17 +43,22 @@ func (r *markdown) callBody(e evidence.Event) callBody {
 	if r.render != nil {
 		if rendering, ok := r.render(cs.Type, cs.Primitive, rec); ok && len(rendering.Blocks) > 0 {
 			out.Rendering = rendering
-			slices.Sort(out.Artifacts)
-			out.Artifacts = slices.Compact(out.Artifacts)
+			out.Artifacts = sorted(out.Artifacts)
 			return out
 		}
 	}
-	out.Artifacts = nil
+	out.Artifacts = sorted(out.Artifacts)
 	out.Blocks = []surface.Block{{Lang: "json", Text: pretty(trimArgs(cs.Args))}}
 	if cf != nil && cf.Result != nil {
 		out.Blocks = append(out.Blocks, surface.Block{Lang: "json", Text: pretty(cf.Result)})
 	}
 	return out
+}
+
+// sorted gives paths sorted, each once.
+func sorted(paths []string) []string {
+	slices.Sort(paths)
+	return slices.Compact(paths)
 }
 
 // readBack gives v with every artifact in it read back: text as a string,

@@ -41,7 +41,12 @@ func render(r surface.Recorded) surface.Rendering {
 	for _, name := range slices.Sorted(maps.Keys(headers)) {
 		fmt.Fprintf(&b, "%s: %v\n", name, headers[name])
 	}
-	contentType, _ := headers["Content-Type"].(string)
+	var contentType string
+	for name, v := range headers {
+		if strings.EqualFold(name, "Content-Type") {
+			contentType = fmt.Sprint(v)
+		}
+	}
 	writeBody(&b, requestBody(req["body"], contentType))
 	out := surface.Rendering{Blocks: []surface.Block{{Lang: "http", Text: b.String()}}}
 

@@ -11,9 +11,9 @@ import (
 	"github.com/abellagonzalo/assay/surface"
 )
 
-// TableWidth is the widest a horizontal table may be; a wider result is
+// tableWidth is the widest a horizontal table may be; a wider result is
 // shown vertically, one record at a time, as psql's \x shows it.
-const TableWidth = 120
+const tableWidth = 120
 
 // render shows a call as psql would: the statement, with its params as a
 // comment, then the rows as a table, an execute's command tag, or the
@@ -96,7 +96,7 @@ func table(columns, list []any) string {
 
 	var b strings.Builder
 	line := func(s string) { b.WriteString(strings.TrimRight(s, " ") + "\n") }
-	if total <= TableWidth || len(list) == 0 {
+	if total <= tableWidth || len(list) == 0 {
 		head := make([]string, len(names))
 		rule := make([]string, len(names))
 		for i, n := range names {
@@ -131,6 +131,7 @@ func table(columns, list []any) string {
 	return b.String()
 }
 
+// recordLabel gives the line that opens the nth record of a vertical table.
 func recordLabel(n int) string { return fmt.Sprintf("-[ RECORD %d ]", n) }
 
 // pad pads s with spaces to width runes, on the left when right is set.

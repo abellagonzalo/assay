@@ -53,6 +53,7 @@ func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Re
 	return []byte(r.b.String())
 }
 
+// newMarkdown makes a report of run, before any of it is written.
 func newMarkdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Render) *markdown {
 	return &markdown{index: newIndex(run), summarize: summarize, verbose: verbose, render: render, payloads: map[string]int64{}}
 }
