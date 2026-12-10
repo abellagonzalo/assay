@@ -120,6 +120,10 @@ _Avoid_: Stage, action, phase
 One named claim a flow makes about a value it observed; the first expectation that does not hold ends the flow with a `fail` verdict.
 _Avoid_: Assertion, check
 
+**Producing call**:
+The call a failed expectation's value provably came from, cited with the failure; when no call can be shown to have given the flow that value, none is cited rather than a guess.
+_Avoid_: Culprit, source call
+
 **Cleanup**:
 Work a flow registers to undo what it created, run in reverse order once the flow ends whatever its verdict; a cleanup that fails never changes the verdict.
 _Avoid_: Teardown, finally, after-hook
