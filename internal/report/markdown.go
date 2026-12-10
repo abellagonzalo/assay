@@ -34,9 +34,10 @@ type Verbose func(surfaceType, primitive, field string) bool
 // recorded outcome as an "outcome unknown" finding listing its leftovers.
 //
 // Call payloads are trimmed: verbose says which result fields to leave
-// out, and the engine's timeout= and a check=True are dropped.
-func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose) []byte {
-	r := &markdown{index: newIndex(run), summarize: summarize, verbose: verbose, payloads: map[string]int64{}}
+// out, and the engine's timeout= and a check=True are dropped. render
+// gives a call's body from its surface type's render hook.
+func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Render) []byte {
+	r := newMarkdown(run, summarize, verbose, render)
 	r.title()
 	r.header()
 	r.warnings()
@@ -52,11 +53,16 @@ func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose) []byte {
 	return []byte(r.b.String())
 }
 
+func newMarkdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Render) *markdown {
+	return &markdown{index: newIndex(run), summarize: summarize, verbose: verbose, render: render, payloads: map[string]int64{}}
+}
+
 type markdown struct {
 	*index
 	b         strings.Builder
 	summarize Summarize
 	verbose   Verbose
+	render    Render
 	// payloads gives the call_started seq of the first call with each
 	// trimmed payload.
 	payloads map[string]int64

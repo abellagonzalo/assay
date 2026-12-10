@@ -40,16 +40,19 @@ var formats = []Format{FormatMarkdown, FormatJUnit}
 // a run's evidence.
 var renderers = map[Format]struct {
 	file   string
-	render func(run *evidence.Run, types []*surface.Type) []byte
+	render func(run *evidence.Run, types []*surface.Type, root string) []byte
 }{
-	FormatMarkdown: {ReportFile, func(run *evidence.Run, types []*surface.Type) []byte {
+	FormatMarkdown: {ReportFile, func(run *evidence.Run, types []*surface.Type, root string) []byte {
 		return report.Markdown(run, func(typ, primitive string, args map[string]any, result any) string {
 			return summarize(types, typ, primitive, args, result)
 		}, func(typ, primitive, field string) bool {
 			return verbose(types, typ, primitive, field)
+		}, func(typ, primitive string, rec surface.Recorded) (surface.Rendering, bool) {
+			rec.Root = root
+			return renderCall(types, typ, primitive, rec)
 		})
 	}},
-	FormatJUnit: {JUnitFile, func(run *evidence.Run, _ []*surface.Type) []byte { return report.JUnit(run) }},
+	FormatJUnit: {JUnitFile, func(run *evidence.Run, _ []*surface.Type, _ string) []byte { return report.JUnit(run) }},
 }
 
 // File gives the name of the file format renders inside a run directory,
@@ -71,19 +74,23 @@ var ErrUnknownRun = fmt.Errorf("%w: no such run", ErrUsage)
 // file.
 //
 // Options register the custom surface types the run used, so that a
-// report gives their calls' one-line summaries.
+// report gives their calls' one-line summaries and renders their bodies
+// through their render hooks.
 func Render(runDir string, format Format, opts ...Option) error {
 	types, err := surfaceTypesOf(opts)
 	if err != nil {
 		return err
 	}
-	return render(types, runDir, format)
+	return render(types, "", runDir, format)
 }
 
-// render is Render for the registered types.
-func (p *Project) render(runDir string, format Format) error { return render(p.types, runDir, format) }
+// render is Render for the registered types and the project's repo root.
+func (p *Project) render(runDir string, format Format) error {
+	return render(p.types, p.Root(), runDir, format)
+}
 
-func render(types []*surface.Type, runDir string, format Format) error {
+// render renders a report; root is the repo root, or "" when unknown.
+func render(types []*surface.Type, root, runDir string, format Format) error {
 	r, ok := renderers[format]
 	if !ok {
 		return fmt.Errorf("%w %q; formats are %s, %s", ErrUnknownFormat, format, FormatMarkdown, FormatJUnit)
@@ -92,7 +99,7 @@ func render(types []*surface.Type, runDir string, format Format) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(runDir, r.file), r.render(run, types), 0o644)
+	return os.WriteFile(filepath.Join(runDir, r.file), r.render(run, types, root), 0o644)
 }
 
 // summarize gives a call's one-line form from its surface type's
@@ -107,6 +114,21 @@ func summarize(types []*surface.Type, typ, primitive string, args map[string]any
 		result = p.Returns.New(fields)
 	}
 	return p.Summary(args, result)
+}
+
+// renderCall gives a call's evidence body from its surface type's
+// Render, for the surface types this binary registers, or false when it
+// has none.
+func renderCall(types []*surface.Type, typ, primitive string, rec surface.Recorded) (surface.Rendering, bool) {
+	p := primitiveOf(types, typ, primitive)
+	if p == nil || p.Render == nil {
+		return surface.Rendering{}, false
+	}
+	// A result object is recorded as its fields.
+	if fields, ok := rec.Result.(map[string]any); ok && p.Returns != nil {
+		rec.Result = p.Returns.New(fields)
+	}
+	return p.Render(rec), true
 }
 
 // verbose says whether field of the result object a primitive of a

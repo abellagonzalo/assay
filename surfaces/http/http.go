@@ -89,6 +89,7 @@ func verb(method string) surface.Primitive {
 		Returns: HTTPResponse,
 		Func:    func(c *surface.Call) (any, error) { return do(c, method) },
 		Summary: summary(method),
+		Render:  render,
 	}
 }
 
@@ -115,6 +116,7 @@ var Type = surface.Type{
 				return do(c, strings.ToUpper(c.Arg("method").(string)))
 			},
 			Summary: summary(""),
+			Render:  render,
 		},
 		{
 			Name: "with_headers",

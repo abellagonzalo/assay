@@ -13,7 +13,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -64,6 +66,7 @@ var Type = surface.Type{
 		Returns: CommandResult,
 		Func:    run,
 		Summary: func(args map[string]any, _ any) string { return fmt.Sprintf("run %v", args["cmd"]) },
+		Render:  render,
 	}},
 }
 
@@ -241,4 +244,67 @@ func fromJSON(v any) any {
 		}
 	}
 	return v
+}
+
+// render shows a call as a console transcript: the command after "$ ",
+// then stdout and stderr, divided by "# stderr" when both have output.
+// Its meta is the exit code, and the working directory when it is not the
+// repo root.
+func render(r surface.Recorded) surface.Rendering {
+	var b strings.Builder
+	b.WriteString("$ ")
+	switch cmd := r.Args["cmd"].(type) {
+	case string:
+		b.WriteString(cmd)
+	case []any:
+		for i, a := range cmd {
+			if i > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(shellQuote(fmt.Sprint(a)))
+		}
+	}
+	b.WriteByte('\n')
+	var meta []string
+	if res, ok := r.Result.(surface.Value); ok {
+		stdout, _ := res.Fields["stdout"].(string)
+		stderr, _ := res.Fields["stderr"].(string)
+		writeOutput(&b, stdout)
+		if stdout != "" && stderr != "" {
+			b.WriteString("# stderr\n")
+		}
+		writeOutput(&b, stderr)
+		if code, ok := surface.IntOf(res.Fields["exit_code"]); ok {
+			meta = append(meta, fmt.Sprintf("exit %d", code))
+		}
+	}
+	if cwd, ok := r.Detail["cwd"].(string); ok && r.Root != "" && filepath.Clean(cwd) != filepath.Clean(r.Root) {
+		if rel, err := filepath.Rel(r.Root, cwd); err == nil && !strings.HasPrefix(rel, "..") {
+			cwd = rel
+		}
+		meta = append(meta, "cwd "+cwd)
+	}
+	return surface.Rendering{Blocks: []surface.Block{{Lang: "console", Text: b.String()}}, Meta: meta}
+}
+
+// writeOutput writes a stream's output, ending it with a newline.
+func writeOutput(b *strings.Builder, s string) {
+	if s == "" {
+		return
+	}
+	b.WriteString(s)
+	if !strings.HasSuffix(s, "\n") {
+		b.WriteByte('\n')
+	}
+}
+
+// shellSafe matches an argument a POSIX shell reads as itself, unquoted.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellQuote gives an argument as a POSIX shell would need it written.
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -18,7 +18,7 @@ func fixture(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(Markdown(run, nil, nil))
+	return string(Markdown(run, nil, nil, nil))
 }
 
 // render renders evidence given as events.jsonl lines.
@@ -28,7 +28,7 @@ func render(t *testing.T, lines ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(Markdown(&evidence.Run{Dir: t.TempDir(), Events: events}, nil, nil))
+	return string(Markdown(&evidence.Run{Dir: t.TempDir(), Events: events}, nil, nil, nil))
 }
 
 func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
@@ -373,7 +373,7 @@ func calls(t *testing.T, verbose Verbose, pairs ...[2]string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(Markdown(&evidence.Run{Dir: t.TempDir(), Events: events}, nil, verbose))
+	return string(Markdown(&evidence.Run{Dir: t.TempDir(), Events: events}, nil, verbose, nil))
 }
 
 func httpVerbose(typ, primitive, field string) bool {

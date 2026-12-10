@@ -249,6 +249,7 @@ func TestExecuteCommitsWhenExpectRowsMatchesAndRollsBackWhenNot(t *testing.T) {
 def verify(ctx, db):
     res = db.execute("UPDATE orders SET status = $1 WHERE id = $2", ["refunded", 1], expect_rows = 1)
     expect(res.row_count, "row_count").to_equal(1)
+    expect(res.command_tag, "command_tag").to_equal("UPDATE 1")
     expect(res.error, "error").to_equal(None)
 `,
 		"flows/b_mismatch.star": `"""A guarded write that touches the wrong number of rows fails."""
@@ -268,6 +269,7 @@ def verify(ctx, db):
     res = db.execute("DELETE FROM orders", expect_rows = 0, check = False)
     expect(res.row_count, "row_count").to_equal(2)
     expect(res.error["code"], "code").to_equal("expect_rows")
+    expect(res.command_tag, "command_tag").to_equal("DELETE 2")
     expect(db.query("SELECT id FROM orders").row_count, "kept").to_equal(2)
 `,
 	})

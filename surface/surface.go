@@ -95,6 +95,61 @@ type Primitive struct {
 	Check func(cfg any) error
 	// Summary, if set, gives the one-line form of a call for reports.
 	Summary func(args map[string]any, result any) string
+	// Render, if set, gives a call's evidence body for reports, as the
+	// surface would show it, such as a console transcript or an HTTP
+	// message. A primitive without it, or a Rendering with no blocks,
+	// gets its args and result as pretty-printed JSON.
+	Render func(r Recorded) Rendering
+}
+
+// Recorded is a call as its evidence holds it, for Render: redacted, and
+// with every value the engine stored as an artifact read back. Numbers
+// read back from evidence may be float64 where the call gave int64.
+type Recorded struct {
+	// Args are the call's arguments.
+	Args map[string]any
+	// Result is the call's result, as a Value of the primitive's Returns
+	// object when it has one, or nil when the call returned none.
+	Result any
+	// Detail is what the call recorded with Call.Record.
+	Detail map[string]any
+	// Error is why the call failed, or "".
+	Error string
+	// Root is the repo root the run started from, or "" when the report
+	// does not know it.
+	Root string
+}
+
+// Rendering is a call's evidence body as a report shows it.
+type Rendering struct {
+	// Blocks are the body, in order.
+	Blocks []Block
+	// Meta are short facts about the call for the line above its body,
+	// such as "exit 1" or "204 No Content", in order.
+	Meta []string
+}
+
+// Block is one fenced block of a Rendering.
+type Block struct {
+	// Lang is the block's info string, such as "console", "http" or
+	// "sql", or "" for a plain block.
+	Lang string
+	// Text is the block's content.
+	Text string
+}
+
+// IntOf gives a recorded integer: an int64, or a float64 holding one, as
+// evidence read back gives it.
+func IntOf(v any) (int64, bool) {
+	switch v := v.(type) {
+	case int64:
+		return v, true
+	case float64:
+		if v == float64(int64(v)) {
+			return int64(v), true
+		}
+	}
+	return 0, false
 }
 
 // Kind is the set of value kinds a parameter or field accepts. Kinds combine

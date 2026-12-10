@@ -48,6 +48,7 @@ var ExecResult = &surface.Object{
 	Name: "ExecResult",
 	Fields: []surface.Field{
 		{Name: "row_count", Kind: surface.Int, Desc: "the number of rows the statement affected; on an expect_rows mismatch, the count before the rollback"},
+		{Name: "command_tag", Kind: surface.String, Desc: "the command tag the server returned, as psql prints it, e.g. \"UPDATE 3\" or \"INSERT 0 1\"; on an expect_rows mismatch, the tag before the rollback; \"\" when the server rejected the statement"},
 		errorField,
 	},
 }
@@ -70,6 +71,7 @@ var Type = surface.Type{
 			Returns: QueryResult,
 			Func:    query,
 			Summary: summary,
+			Render:  render,
 		},
 		{
 			Name: "execute",
@@ -81,6 +83,7 @@ var Type = surface.Type{
 			Func:    execute,
 			Check:   checkWritable,
 			Summary: summary,
+			Render:  render,
 		},
 	},
 }
@@ -282,16 +285,17 @@ func execute(c *surface.Call) (any, error) {
 		if guarded && n != want {
 			msg := fmt.Sprintf("execute: expected %s, got %d; rolled back", plural(want, "row"), n)
 			return false, surface.Protocol(ExecResult.New(map[string]any{
-				"row_count": n,
-				"error":     map[string]any{"code": "expect_rows", "message": msg},
+				"row_count":   n,
+				"command_tag": tag.String(),
+				"error":       map[string]any{"code": "expect_rows", "message": msg},
 			}), msg)
 		}
-		res = ExecResult.New(map[string]any{"row_count": n, "error": nil})
+		res = ExecResult.New(map[string]any{"row_count": n, "command_tag": tag.String(), "error": nil})
 		return true, nil
 	})
 	if err != nil {
 		return nil, protocolResult(err, func(e map[string]any) surface.Value {
-			return ExecResult.New(map[string]any{"row_count": int64(0), "error": e})
+			return ExecResult.New(map[string]any{"row_count": int64(0), "command_tag": "", "error": e})
 		})
 	}
 	return res, nil
