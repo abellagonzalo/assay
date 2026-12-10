@@ -16,6 +16,11 @@ no environment · 0ms · 2026-12-04 16:41:50Z · run 20261204-164150-80z7 · ass
 | [F1](#f1) | x | — | ⏭️ skipped |
 | [F2](#f2) | y/z | — | ⏭️ skipped |
 
+## Contents
+
+- [F1: x](#f1) ⏭️ skipped
+- [F2: y/z](#f2) ⏭️ skipped
+
 ## <a id="f1"></a>F1: x — ⏭️ skipped
 
 Skipped: pre-flight failed

@@ -28,9 +28,10 @@ type Verbose func(surfaceType, primitive, field string) bool
 // report: a title naming the run and a short header; a warning box, when
 // the run ended abnormally, pre-flight found problems or calls skipped TLS
 // verification; a table of every flow, numbered F1…Fn in the order
-// run_started lists them, with its goal and verdict; the findings; then a
-// section per flow, anchored f<n>, giving its steps, what its checks
-// expected, what they got, and its evidence grouped to match the steps.
+// run_started lists them, with its goal and verdict; the findings; a
+// Contents list linking each flow's section; then a section per flow,
+// anchored f<n>, giving its steps, what its checks expected, what they
+// got, and its evidence grouped to match the steps.
 // The evidence is a numbered exhibit, E1…En, anchored f<n>-e<m>, for each
 // call, log and poll, and a compact line for anything else; results and
 // findings cite the exhibits, and each exhibit names the event it shows.
@@ -49,6 +50,7 @@ func Markdown(run *evidence.Run, summarize Summarize, verbose Verbose, render Re
 	r.warnings()
 	r.table()
 	r.findings()
+	r.contents()
 	for _, id := range r.order {
 		if f := r.flowByID[id]; f != nil {
 			r.flow(f)
@@ -217,16 +219,46 @@ func (r *markdown) table() {
 	}
 	r.p("| # | Flow | Goal | Verdict |\n|---|---|---|---|\n")
 	for _, id := range r.order {
-		goal, v := "—", evidence.VerdictSkipped
-		if f := r.flowByID[id]; f != nil {
-			if g := f.doc().Goal; g != "" {
-				goal = text(cut(g))
-			}
-			v = f.verdict()
+		goal, v := r.summary(id)
+		if goal == "" {
+			goal = "—"
+		} else {
+			goal = text(goal)
 		}
 		r.p("| %s | %s | %s | %s |\n", r.flowLink(id), text(id), goal, verdictWord(v))
 	}
 	r.p("\n")
+}
+
+// contents writes a line per flow linking to its section by its
+// F-number, id and goal, followed by its verdict.
+func (r *markdown) contents() {
+	if len(r.order) == 0 {
+		return
+	}
+	r.p("## Contents\n\n")
+	for _, id := range r.order {
+		goal, v := r.summary(id)
+		label := fmt.Sprintf("F%d: %s", r.number[id], id)
+		if goal != "" {
+			label += " — " + goal
+		}
+		r.p("- [%s](#f%d) %s\n", linkText(label), r.number[id], verdictWord(v))
+	}
+	r.p("\n")
+}
+
+// summary gives a flow's goal, cut short and unescaped, or "" when it
+// has none, and its verdict; a flow that never started is skipped.
+func (r *markdown) summary(id string) (goal string, v evidence.Verdict) {
+	f := r.flowByID[id]
+	if f == nil {
+		return "", evidence.VerdictSkipped
+	}
+	if g := f.doc().Goal; g != "" {
+		goal = cut(g)
+	}
+	return goal, f.verdict()
 }
 
 // docSections writes, under a flow's heading, the prose of its docstring
@@ -1495,6 +1527,25 @@ func text(s string) string {
 		}
 		if esc {
 			b.WriteByte('\\')
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
+// linkText escapes s like text, and also every bracket that text leaves
+// bare, so that none of them ends a link's text early.
+func linkText(s string) string {
+	var b strings.Builder
+	slashes := 0
+	for _, c := range text(s) {
+		if (c == '[' || c == ']') && slashes%2 == 0 {
+			b.WriteByte('\\')
+		}
+		if c == '\\' {
+			slashes++
+		} else {
+			slashes = 0
 		}
 		b.WriteRune(c)
 	}

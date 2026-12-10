@@ -634,3 +634,36 @@ func TestACleanupFindingCitesTheExhibitOfTheCallThatFailedInIt(t *testing.T) {
 		t.Errorf("want the finding to end\n%sgot:\n%s", want, got)
 	}
 }
+
+func TestContentsListsEveryFlowWithItsGoalAndVerdictAfterTheFindings(t *testing.T) {
+	got := fixture(t, "completed")
+	want := "## Contents\n\n" +
+		"- [F1: a/fail — Fails.](#f1) ❌ fail\n" +
+		"- [F2: a/pass — Passes.](#f2) ✅ pass\n" +
+		"- [F3: b/err — Errors \\| with a pipe.](#f3) ⚠️ error\n" +
+		"- [F4: c/skip — Needs the database.](#f4) ⏭️ skipped\n\n"
+	if !strings.Contains(got, want) {
+		t.Fatalf("want\n%sgot:\n%s", want, got)
+	}
+	if strings.Index(got, "## Findings") > strings.Index(got, "## Contents") || strings.Index(got, "## Contents") > strings.Index(got, `## <a id="f1">`) {
+		t.Errorf("Contents is not between Findings and the first flow:\n%s", got)
+	}
+	pre := fixture(t, "preflight_failed")
+	if !strings.Contains(pre, "|\n\n## Contents\n\n- [F1: x](#f1) ⏭️ skipped\n- [F2: y/z](#f2) ⏭️ skipped\n\n## ") {
+		t.Errorf("without findings or goals, Contents follows the table and names each flow by id:\n%s", pre)
+	}
+}
+
+func TestContentsEscapesBracketsInItsLinkText(t *testing.T) {
+	got := render(t, started, `{"seq":2,"ts":"2026-12-04T16:41:37Z","type":"flow_started","flow":"g/a","description":"Keeps [a] and a\\[b, x](y)."}
+{"seq":3,"ts":"2026-12-04T16:41:37Z","type":"flow_finished","flow":"g/a","verdict":"pass"}`, finished)
+	if want := "- [F1: g/a — Keeps \\[a\\] and a\\\\\\[b, x\\](y).](#f1) ✅ pass\n"; !strings.Contains(got, want) {
+		t.Errorf("want\n%sgot:\n%s", want, got)
+	}
+}
+
+func TestNoContentsWithoutFlows(t *testing.T) {
+	if got := render(t, `{"seq":1,"ts":"2026-12-04T16:41:37Z","type":"run_started","schema":1,"engine_version":"v0.4.0","run_id":"r1","flows":[]}`, finished); strings.Contains(got, "## Contents") {
+		t.Errorf("a run without flows has Contents:\n%s", got)
+	}
+}

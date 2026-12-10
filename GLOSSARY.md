@@ -5,7 +5,7 @@ A reproducible engine for multi-surface QA flows: an LLM authors a flow, the eng
 ## Language
 
 **Flow**:
-One executable QA scenario, written in Starlark, that exercises the system under test across one or more surfaces and ends in a verdict.
+One executable QA scenario, written in Starlark, that exercises the system under test across one or more surfaces and ends in a verdict. Its required docstring gives its goal and, optionally, its Requirement, Pre-conditions, Test data and Notes, which its report section shows before the steps.
 _Avoid_: Test script, test case, scenario file
 
 **Flow header**:
@@ -25,7 +25,7 @@ A named, typed channel through which a flow touches the system (terminal, HTTP, 
 _Avoid_: Driver, adapter, target
 
 **Surface type**:
-The kind of a surface (built-in terminal, HTTP or SQL, or one compiled into a custom binary) that defines its binding fields and the primitives it offers.
+The kind of a surface (built-in terminal, HTTP or SQL, or one compiled into a custom binary) that defines its binding fields and the primitives it offers, and, through an optional render hook on a primitive, how a call of it shows as an exhibit.
 _Avoid_: Driver, plugin, adapter, surface kind
 
 **Flow instance**:
@@ -151,6 +151,10 @@ _Avoid_: Attachment, blob, dump
 **Report**:
 A human- or tool-readable rendering of a run's evidence (e.g. Markdown, JUnit) that adds nothing the evidence does not hold.
 _Avoid_: Summary, result file
+
+**Exhibit**:
+One rendered, citable piece of a flow's evidence in a report, such as a call with its request and response, numbered E1…En within its flow and cited by results and findings.
+_Avoid_: Evidence item, entry, record
 
 **Verdict**:
 The outcome of one flow in a run: `pass` (every expectation held), `fail` (the system under test misbehaved), `error` (the flow could not be judged) or `skipped` (it never ran).

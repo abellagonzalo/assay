@@ -19,6 +19,13 @@ Flows from: `8489a7e2c1f0b9d3a4e5f60718293a4b5c6d7e8f` (local checkout, uncommit
 - ⚠️ [F1](#f1) a/fail: cleanup `boom("ord-20261204-164137-krfr-94468f-1")` (registered event #7) failed at event #14: .assay/flows/a/fail.star:4:9: fail: HTTP 500 · event #15
   - Leftovers: `ord-20261204-164137-krfr-94468f-1`
 
+## Contents
+
+- [F1: a/fail — Fails.](#f1) ❌ fail
+- [F2: a/pass — Passes.](#f2) ✅ pass
+- [F3: b/err — Errors \| with a pipe.](#f3) ⚠️ error
+- [F4: c/skip — Needs the database.](#f4) ⏭️ skipped
+
 ## <a id="f1"></a>F1: a/fail — Fails. — ❌ fail
 
 **Steps**
