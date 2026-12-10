@@ -284,17 +284,20 @@ func (e *expectation) judge(thread *starlark.Thread, name string, m matcher, exp
 	data.File, data.Line, data.Col = pos.Filename(), pos.Line, pos.Col
 	data.Stack = stack(thread)
 	st := stateOf(thread)
-	data.Call = st.producer(e.actual)
-	if !ok && e.negated {
+	if ok {
+		st.emitWork(thread, evidence.Expect, data)
+		return starlark.None, nil
+	}
+	if e.negated {
 		data.Message = v.negatedFailed
-	} else if !ok {
+	} else {
 		data.Message, data.Paths, data.PathsOmitted = v.failed, v.paths, v.pathsOmitted
 	}
+	// Only a failed expect cites its producing call, and it ends the
+	// phase, so the search does not run once per judged row.
+	data.Call = st.producer(e.actual)
 	st.emitWork(thread, evidence.Expect, data)
-	if !ok {
-		return nil, &expectationFailed{label: e.label, message: data.Message}
-	}
-	return starlark.None, nil
+	return nil, &expectationFailed{label: e.label, message: data.Message}
 }
 
 // stack gives the Starlark call stack of the builtin running on thread,

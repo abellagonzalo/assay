@@ -293,7 +293,7 @@
           "call": {
             "type": "integer",
             "minimum": 1,
-            "description": "The seq of the call_started of the call whose result held the judged value. Absent when no call's result provably held it."
+            "description": "The seq of the call_started of the call whose result held the judged value. Recorded only on a failed expectation; absent on a passed one, and when no call's result provably held the value."
           },
           "file": {
             "type": "string"

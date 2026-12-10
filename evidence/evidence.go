@@ -370,7 +370,8 @@ type ExpectData struct {
 	Paths        []string `json:"paths,omitempty"`
 	PathsOmitted int      `json:"paths_omitted,omitempty"`
 	// Call is the seq of the call_started of the call whose result held
-	// the judged value, or 0 when no call's result provably held it.
+	// the judged value, or 0 when no call's result provably held it. It
+	// is recorded only on a failed expectation.
 	Call int64 `json:"call,omitempty"`
 	// File (relative to the repo root), Line and Col locate the matcher
 	// call, and Stack is the Starlark call stack there, innermost first,

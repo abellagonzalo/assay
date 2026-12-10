@@ -193,8 +193,9 @@ def verify(ctx):
 
 // The schema test above needs postgres; this one checks, wherever the
 // tests run, that expect events validate with and without the producing
-// call they cite.
-func TestExpectEventsValidateWithAndWithoutTheirProducingCall(t *testing.T) {
+// call they cite. Only a failed expectation cites one: a passed expect on
+// a call's result cites none.
+func TestExpectEventsValidateAndOnlyFailedOnesCiteTheirProducingCall(t *testing.T) {
 	var schemaDoc any
 	if err := json.Unmarshal(evidence.Schema(), &schemaDoc); err != nil {
 		t.Fatal(err)
@@ -213,13 +214,19 @@ def verify(ctx, shell):
     ctx.step("Say hi")
     res = shell.run(["echo", "hi"])
     expect(res.stdout, "greeting").to_equal("hi\n")
+    expect(res.stdout, "farewell").to_equal("bye\n")
+`, "flows/literal.star": `"""Judges a literal."""
+
+def verify(ctx, shell):
+    ctx.step("Judge")
     expect("hello", "literal").to_equal("bye")
 `}))
 	data, err := os.ReadFile(filepath.Join(res.RunDir, evidence.EventsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cites := map[bool]int{}
+	type key struct{ ok, cited bool }
+	got := map[key]int{}
 	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
 		v, err := jsonschema.UnmarshalJSON(bytes.NewReader(line))
 		if err != nil {
@@ -230,12 +237,13 @@ def verify(ctx, shell):
 			continue
 		}
 		_, cited := e["call"]
-		cites[cited]++
+		got[key{e["ok"] == true, cited}]++
 		if err := schema.Validate(v); err != nil {
 			t.Errorf("event does not validate: %s\n%v", line, err)
 		}
 	}
-	if cites[true] != 1 || cites[false] != 1 {
-		t.Errorf("expect events citing a call / citing none = %d / %d, want 1 / 1", cites[true], cites[false])
+	want := map[key]int{{ok: true}: 1, {ok: false, cited: true}: 1, {ok: false}: 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("expect events by (ok, cites a call) = %v, want %v", got, want)
 	}
 }
