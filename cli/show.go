@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/abellagonzalo/assay"
 	"github.com/abellagonzalo/assay/evidence"
@@ -171,7 +172,9 @@ func rawLines(dir string, events []evidence.Event) ([][]byte, error) {
 }
 
 // printEvent prints an event as indented JSON, followed by the body of
-// each text artifact it refers to.
+// each text artifact it refers to. A body is untrusted output from the
+// system under test: one that is not valid UTF-8 is not shown, and the
+// control characters of the rest are escaped.
 func printEvent(w io.Writer, run *evidence.Run, e evidence.Event) error {
 	b, err := json.Marshal(e)
 	if err != nil {
@@ -196,7 +199,12 @@ func printEvent(w io.Writer, run *evidence.Run, e evidence.Event) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(w, "\n--- %s (%d bytes) ---\n%s", a.Path, a.Size, body)
+		fmt.Fprintf(w, "\n--- %s (%d bytes) ---\n", a.Path, a.Size)
+		if !utf8.Valid(body) {
+			fmt.Fprintln(w, "(binary, not shown: the body is not valid UTF-8)")
+			continue
+		}
+		fmt.Fprint(w, escapeControls(string(body)))
 		if !bytes.HasSuffix(body, []byte("\n")) {
 			fmt.Fprintln(w)
 		}
@@ -232,4 +240,24 @@ func collectArtifacts(v any, out *[]evidence.Artifact) {
 			collectArtifacts(x, out)
 		}
 	}
+}
+
+// escapeControls makes an untrusted body safe to print on a terminal: it
+// writes C0 controls and DEL as \xNN and C1 controls as \uNNNN, keeping
+// newlines, tabs and every other character as they are.
+func escapeControls(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case r >= 0x80 && r <= 0x9f:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
