@@ -13,7 +13,8 @@ environments:
 - `{endpoint}` is required when `via` is set, and allowed only then (`endpoint_placeholder`).
 - The kubeconfig is `KUBECONFIG`, then `~/.kube/config`. A user's `exec` credential plugin runs before any flow. The engine runs it itself, as client-go would, but in a process group of its own that is killed when it times out or the run ends:
   - Without a TTY, it gets no stdin and 10s to answer, and `interactiveMode: Always` fails at once. A plugin that waits for a login fails as `k8s_credentials`: run `kubectl` with the same context in a terminal to log in, then run assay again.
-  - With a TTY, it gets the terminal, unless its `interactiveMode` is `Never`, and 30s, so you can log in.
+  - With a TTY, it gets 30s, so you can log in, and the terminal, unless its `interactiveMode` is `Never`.
+  - Its process group, and anything the plugin left running in it, is killed when the run ends.
   - Its answer is shared by every tunnel on the same kubeconfig user for the whole run, and so is a failure: the plugin runs once. A token runs it again once it has expired or the cluster rejects it. A client certificate holds for the tunnel it opened.
   - A plugin that is not found fails with its `installHint`, and one that exits non-zero with the last line of its stderr.
 - Pre-flight opens a tunnel only for the surfaces the selected flows use. It checks that the user may get services, list pods, and get and create `pods/portforward` in the namespace, and reports each failure as a `k8s_*` problem. Tunnels close when the run ends.

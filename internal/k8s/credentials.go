@@ -36,21 +36,38 @@ var CredentialTimeout = 10 * time.Second
 // assay runs exec plugins itself, rather than through client-go, so that
 // it can bound them and kill their process groups (ADR 0004).
 type Credentials struct {
-	life  context.Context
-	close context.CancelFunc
+	life context.Context
+	end  context.CancelFunc
 
-	mu    sync.Mutex
-	users map[string]*user
+	mu     sync.Mutex
+	users  map[string]*user
+	groups []int // the process groups of the plugins started
 }
 
 // NewCredentials gives an empty Credentials, for one run.
 func NewCredentials() *Credentials {
 	life, cancel := context.WithCancel(context.Background())
-	return &Credentials{life: life, close: cancel, users: map[string]*user{}}
+	return &Credentials{life: life, end: cancel, users: map[string]*user{}}
 }
 
-// Close kills the plugins still running and makes any later run fail.
-func (c *Credentials) Close() { c.close() }
+// Close kills the plugins still running, and what any plugin left
+// running in its process group, and makes any later run fail.
+func (c *Credentials) Close() {
+	c.end()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, g := range c.groups {
+		_ = syscall.Kill(-g, syscall.SIGKILL)
+	}
+	c.groups = nil
+}
+
+// started records the process group of a plugin, for Close to kill.
+func (c *Credentials) started(pgid int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.groups = append(c.groups, pgid)
+}
 
 type credentialsKey struct{}
 
@@ -66,12 +83,12 @@ func credentialsFrom(ctx context.Context) *Credentials {
 
 // user gives the entry for the kubeconfig user key, whose plugin is exec
 // and whose cluster, as the plugin may be told it, is cluster.
-func (c *Credentials) user(key string, exec *clientcmdapi.ExecConfig, cluster *execCluster, context string) *user {
+func (c *Credentials) user(key string, exec *clientcmdapi.ExecConfig, cluster *execCluster, kubeContext string) *user {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	u := c.users[key]
 	if u == nil {
-		u = &user{life: c.life, exec: exec, cluster: cluster, context: context}
+		u = &user{creds: c, exec: exec, cluster: cluster, context: kubeContext}
 		c.users[key] = u
 	}
 	return u
@@ -79,7 +96,7 @@ func (c *Credentials) user(key string, exec *clientcmdapi.ExecConfig, cluster *e
 
 // user is one kubeconfig user's exec plugin and what it last gave.
 type user struct {
-	life    context.Context
+	creds   *Credentials
 	exec    *clientcmdapi.ExecConfig
 	cluster *execCluster
 	context string // the kubeconfig context, for the hint to log in
@@ -144,10 +161,11 @@ func (u *user) run(ctx context.Context) (*credential, error) {
 	}
 	interactive := tty && e.InteractiveMode != clientcmdapi.NeverExecInteractiveMode
 	timeout := CredentialTimeout
-	if interactive {
+	if tty {
 		timeout = StepTimeout
 	}
-	if err := u.life.Err(); err != nil {
+	life := u.creds.life
+	if err := life.Err(); err != nil {
 		return nil, fail(KindCredentials, "the exec credential plugin %q: the run has ended", e.Command)
 	}
 	info, err := execInfo(e.APIVersion, interactive, u.cluster)
@@ -157,7 +175,7 @@ func (u *user) run(ctx context.Context) (*credential, error) {
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	stop := context.AfterFunc(u.life, cancel)
+	stop := context.AfterFunc(life, cancel)
 	defer stop()
 	cmd := exec.CommandContext(runCtx, e.Command, e.Args...)
 	cmd.Env = os.Environ()
@@ -176,7 +194,10 @@ func (u *user) run(ctx context.Context) (*credential, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
-	err = cmd.Run()
+	if err = cmd.Start(); err == nil {
+		u.creds.started(cmd.Process.Pid)
+		err = cmd.Wait()
+	}
 	switch {
 	case errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist):
 		msg := fmt.Sprintf("the exec credential plugin %q was not found", e.Command)
@@ -184,14 +205,16 @@ func (u *user) run(ctx context.Context) (*credential, error) {
 			msg += ": " + strings.TrimSpace(e.InstallHint)
 		}
 		return nil, fail(KindCredentials, "%s", msg)
+	case ctx.Err() != nil:
+		// Cut short by the caller, such as a step's own bound: that
+		// says nothing about the plugin.
+		return nil, ctx.Err()
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 		return nil, fail(KindCredentials, "the exec credential plugin %q gave no credential within %s; it is probably waiting for a login: run kubectl%s get pods in a terminal to log in, then run assay again", e.Command, timeout, contextFlag(u.context))
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
-	case u.life.Err() != nil:
+	case life.Err() != nil:
 		return nil, fail(KindCredentials, "the exec credential plugin %q: the run ended before it answered", e.Command)
 	case err != nil:
-		return nil, fail(KindCredentials, "the exec credential plugin %q failed (%v)%s", e.Command, err, lastLine(stderr.String()))
+		return nil, fail(KindCredentials, "the exec credential plugin %q failed (%v)%s", e.Command, err, stderrTail(stderr.String()))
 	}
 	cred, err := parseCredential(e.APIVersion, stdout.Bytes())
 	if err != nil {
@@ -200,16 +223,16 @@ func (u *user) run(ctx context.Context) (*credential, error) {
 	return cred, nil
 }
 
-func contextFlag(context string) string {
-	if context == "" {
+func contextFlag(kubeContext string) string {
+	if kubeContext == "" {
 		return ""
 	}
-	return " --context " + context
+	return " --context " + kubeContext
 }
 
-// lastLine gives "; stderr: " and the last line of a plugin's stderr, or
+// stderrTail gives "; stderr: " and the last line of a plugin's stderr, or
 // nothing when it is empty.
-func lastLine(stderr string) string {
+func stderrTail(stderr string) string {
 	s := strings.TrimSpace(stderr)
 	if s == "" {
 		return ""

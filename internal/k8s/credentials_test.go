@@ -12,13 +12,16 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -294,4 +297,46 @@ func clientCertificate(t *testing.T, cn string) (cert, key string) {
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
 		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}))
+}
+
+func TestWhatACredentialPluginLeavesRunningIsKilledWhenTheRunEnds(t *testing.T) {
+	c := newCluster(t)
+	dir := t.TempDir()
+	pidfile := filepath.Join(dir, "pid")
+	out := filepath.Join(dir, "out")
+	if err := os.WriteFile(out, []byte(execCredential(v1, map[string]any{"token": "tok"})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "sleep 120 > /dev/null 2>&1 & echo $! > " + pidfile + "; cat " + out
+	c.kubeconfig(t, `{ exec: { apiVersion: client.authentication.k8s.io/v1, command: sh, args: [-c, "`+script+`"], interactiveMode: Never } }`)
+	creds := k8s.NewCredentials()
+
+	open(t, creds)
+	creds.Close()
+
+	data, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for alive(pid) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("the plugin's child %d outlived the run", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// alive says whether pid runs and is not a zombie.
+func alive(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	return err != nil || !strings.Contains(string(stat), ") Z ")
 }

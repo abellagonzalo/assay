@@ -257,7 +257,10 @@ func TestAFailingCredentialPluginFailsPreflight(t *testing.T) {
 	kube.serve(t, `{ exec: { apiVersion: client.authentication.k8s.io/v1, command: sh, args: [-c, "echo token expired >&2; exit 1"], interactiveMode: Never } }`)
 	root := project(t, map[string]string{"config.yaml": viaConfig(viaService), "flows/a.star": pingFlow})
 
-	wantProblem(t, preflightFailure(t, root, assay.RunOptions{}), "k8s_credentials", ".assay/config.yaml", 0, 0)
+	p := wantProblem(t, preflightFailure(t, root, assay.RunOptions{}), "k8s_credentials", ".assay/config.yaml", 0, 0)
+	if !strings.Contains(p.Message, "token expired") {
+		t.Errorf("message %q does not quote the plugin's stderr", p.Message)
+	}
 }
 
 func TestAMissingKubeconfigContextFailsPreflight(t *testing.T) {
@@ -376,7 +379,7 @@ func TestABlockingCredentialPluginFailsPreflightWithinTheCredentialTimeoutAndIsK
 	if took := time.Since(begin); took > 3*time.Second {
 		t.Errorf("pre-flight took %s; the credential timeout is 500ms", took)
 	}
-	for _, want := range []string{"sh", "500ms", "kubectl"} {
+	for _, want := range []string{"sh", "500ms", "waiting for a login", "kubectl"} {
 		if !strings.Contains(p.Message+p.Hint, want) {
 			t.Errorf("problem %+v does not mention %q", p, want)
 		}
