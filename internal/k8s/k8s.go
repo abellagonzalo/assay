@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"golang.org/x/term"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,7 +32,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
 	"k8s.io/klog/v2"
@@ -85,8 +85,9 @@ func (t Target) String() string {
 	return fmt.Sprintf("%s/%s:%d in namespace %s", t.Kind, t.Name, t.Port, t.Namespace)
 }
 
-// StepTimeout bounds each step that talks to the cluster, so that an exec
-// plugin waiting on a browser or a stuck API server cannot hang a run.
+// StepTimeout bounds each step that talks to the cluster, so that a stuck
+// API server cannot hang a run, and an exec credential plugin's run when
+// stdin is a TTY, so that a person has time to log in.
 var StepTimeout = 30 * time.Second
 
 // Tunnel is an open port-forward.
@@ -137,8 +138,10 @@ func (t *Tunnel) Dropped(wait time.Duration) error {
 
 // Open opens a tunnel to target. The kubeconfig is found as kubectl finds
 // it: KUBECONFIG, then ~/.kube/config; target.Context picks the context.
-// Credentials are fetched up front, without a prompt when stdin is not a
-// TTY. It checks with a SelfSubjectAccessReview that the user may get
+// An exec credential plugin's credential is fetched up front, without a
+// prompt when stdin is not a TTY, and shared with the other tunnels on the
+// same kubeconfig user through the Credentials ctx carries
+// (WithCredentials). It checks with a SelfSubjectAccessReview that the user may get
 // services, list pods, and get and create pods/portforward; resolves a
 // service to a Ready pod, and its port to the pod's, as kubectl does; and
 // dials WebSocket first, falling back to SPDY.
@@ -146,21 +149,20 @@ func (t *Tunnel) Dropped(wait time.Duration) error {
 // A tunnel that drops stops listening, so that later connections are
 // refused rather than left hanging; connections open at the time end.
 func Open(ctx context.Context, target Target) (*Tunnel, error) {
-	cfg, err := restConfig(target.Context)
+	cfg, u, err := restConfig(ctx, target.Context)
 	if err != nil {
 		return nil, err
+	}
+	if u != nil {
+		if err := useCredentials(ctx, cfg, u); err != nil {
+			return nil, err
+		}
 	}
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, fail(KindConfig, "kubeconfig: %v", err)
 	}
-	// The first request runs the credential plugin, if any: a plugin
-	// that waits, such as on a browser login, is what makes it time out.
-	slow := KindTunnel
-	if cfg.ExecProvider != nil {
-		slow = KindCredentials
-	}
-	if err := checkAccess(ctx, client, target, slow); err != nil {
+	if err := checkAccess(ctx, client, target); err != nil {
 		return nil, err
 	}
 	pod, port, err := resolve(ctx, client, target)
@@ -170,31 +172,57 @@ func Open(ctx context.Context, target Target) (*Tunnel, error) {
 	return forward(ctx, cfg, client, target, pod, port)
 }
 
-// restConfig loads the kubeconfig and readies its credentials.
-func restConfig(context string) (*rest.Config, error) {
+// restConfig loads the kubeconfig for the context name, or the current one. When
+// its user has an exec credential plugin, it gives that user's entry in
+// the Credentials ctx carries, or in ones of its own for this tunnel.
+func restConfig(ctx context.Context, name string) (*rest.Config, *user, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	loader := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: context})
+	loader := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: name})
 	cfg, err := loader.ClientConfig()
 	if err != nil {
 		hint := ""
 		if clientcmd.IsEmptyConfig(err) {
 			hint = " (set KUBECONFIG, or create ~/.kube/config)"
 		}
-		return nil, fail(KindConfig, "kubeconfig: %v%s", err, hint)
-	}
-	if exec := cfg.ExecProvider; exec != nil && !isTTY(os.Stdin) {
-		if exec.InteractiveMode == clientcmdapi.AlwaysExecInteractiveMode {
-			return nil, fail(KindCredentials, "the exec credential plugin %q needs a prompt (interactiveMode: Always), and stdin is not a TTY", exec.Command)
-		}
-		exec.InteractiveMode = clientcmdapi.NeverExecInteractiveMode
+		return nil, nil, fail(KindConfig, "kubeconfig: %v%s", err, hint)
 	}
 	cfg.WarningHandler = rest.NoWarnings{}
-	return cfg, nil
+	exec := cfg.ExecProvider
+	if exec == nil {
+		return cfg, nil, nil
+	}
+	raw, err := loader.RawConfig()
+	if err != nil {
+		return nil, nil, fail(KindConfig, "kubeconfig: %v", err)
+	}
+	if name == "" {
+		name = raw.CurrentContext
+	}
+	key := "context " + name
+	if kc := raw.Contexts[name]; kc != nil {
+		key = "user " + kc.AuthInfo
+	}
+	var cluster *execCluster
+	if exec.ProvideClusterInfo {
+		if cluster, err = clusterInfo(cfg); err != nil {
+			return nil, nil, fail(KindConfig, "kubeconfig: %v", err)
+		}
+		// The plugin is told of the cluster, so its answer may be for
+		// that cluster only.
+		key += " on " + cluster.Server
+	}
+	creds := credentialsFrom(ctx)
+	if creds == nil {
+		creds = NewCredentials()
+		// Nothing closes these; a plugin they run is still bounded by
+		// its timeout.
+	}
+	return cfg, creds.user(key, exec, cluster, name), nil
 }
 
-// bounded runs f under ctx with StepTimeout, giving up on it, still
-// running, if it does not return in time: credential plugins do not
-// watch a context. A step that times out fails as kind.
+// bounded runs f under ctx with StepTimeout, giving up on it if it does
+// not return in time, such as a request to a stuck API server that does
+// not watch ctx. A step that times out fails as kind.
 func bounded(ctx context.Context, what string, kind Kind, f func(ctx context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, StepTimeout)
 	defer cancel()
@@ -241,11 +269,10 @@ func (a access) String() string {
 var needed = []access{{"get", "services", ""}, {"list", "pods", ""}, {"get", "pods", "portforward"}, {"create", "pods", "portforward"}}
 
 // checkAccess asks the cluster whether the user may do what a
-// port-forward needs in the target's namespace. The first request also
-// fetches the credentials.
-func checkAccess(ctx context.Context, client kubernetes.Interface, target Target, slow Kind) error {
+// port-forward needs in the target's namespace.
+func checkAccess(ctx context.Context, client kubernetes.Interface, target Target) error {
 	var denied []string
-	err := bounded(ctx, "checking access", slow, func(ctx context.Context) error {
+	err := bounded(ctx, "checking access", KindTunnel, func(ctx context.Context) error {
 		for _, a := range needed {
 			review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
 				ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: target.Namespace, Verb: a.verb, Resource: a.resource, Subresource: a.subresource},
@@ -441,7 +468,6 @@ func forward(ctx context.Context, cfg *rest.Config, client *kubernetes.Clientset
 	return t, nil
 }
 
-func isTTY(f *os.File) bool {
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
+// isTTY says whether f is a terminal: a person may answer a prompt on it.
+// /dev/null, a character device too, is not.
+func isTTY(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }

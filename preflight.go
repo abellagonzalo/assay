@@ -40,6 +40,9 @@ type preflightResult struct {
 	// with the run's resolved references.
 	tunnels map[string]tunnel
 	interp  func(string) (string, error)
+	// creds holds what the tunnels' kube credential plugins gave, one
+	// result per kube user, for the whole run.
+	creds *k8s.Credentials
 }
 
 // tunnel is an open tunnel of any kind: Addr is its local address, which
@@ -82,7 +85,7 @@ type tunnel interface {
 // what preflight opened, whatever the problems. A flow file that cannot
 // be read is a problem that ends the checks.
 func (p *Project) preflight(ctx context.Context, rec *record.Recorder, env string, envProblem *Problem, ids, all []string) *preflightResult {
-	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}, skips: map[string]string{}, tunnels: map[string]tunnel{}}
+	pf := &preflightResult{surfaces: map[string]*flow.Surface{}, resolved: map[string]any{}, failed: map[string]bool{}, secrets: map[string]string{}, skips: map[string]string{}, tunnels: map[string]tunnel{}, creds: k8s.NewCredentials()}
 	pf.problems = append(pf.problems, p.configProblems()...)
 	if p.cfgBroken {
 		return pf
@@ -196,7 +199,7 @@ func (p *Project) transports(ctx context.Context, env string, used []string, pf 
 		if ctx.Err() != nil {
 			return nil
 		}
-		tunnel, pr := p.openTunnel(ctx, env, name, b.Via)
+		tunnel, pr := p.openTunnel(k8s.WithCredentials(ctx, pf.creds), env, name, b.Via)
 		if tunnel == nil {
 			pf.failed[name] = true
 			if ctx.Err() != nil {
@@ -386,7 +389,7 @@ func (pf *preflightResult) forFlow(f *flow.Flow) (map[string]*flow.Surface, map[
 }
 
 // close closes every surface pre-flight opened, then the tunnels they
-// went through.
+// went through, and kills any kube credential plugin still running.
 func (pf *preflightResult) close() {
 	for _, s := range pf.surfaces {
 		_ = s.Instance.Close()
@@ -394,6 +397,7 @@ func (pf *preflightResult) close() {
 	for _, t := range pf.tunnels {
 		_ = t.Close()
 	}
+	pf.creds.Close()
 }
 
 // KillTunnels kills, at once, every tunnel that runs as a process of its

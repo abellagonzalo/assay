@@ -10,9 +10,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/abellagonzalo/assay"
+	"github.com/abellagonzalo/assay/internal/k8s"
 )
 
 // viaConfig declares an http surface api bound in local with the binding
@@ -326,4 +330,111 @@ environments:
 	}
 	missing := project(t, map[string]string{"config.yaml": config(`{ brokers: "localhost:9092", ` + via + ` }`), "flows/a.star": flowSrc})
 	wantProblem(t, check(t, missing), "endpoint_placeholder", ".assay/config.yaml", 0, 0)
+}
+
+// withoutTTY points stdin at /dev/null for the test.
+func withoutTTY(t *testing.T) {
+	t.Helper()
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	os.Stdin = devNull
+	t.Cleanup(func() { os.Stdin = stdin; devNull.Close() })
+}
+
+// shortCredentialTimeout shortens k8s.CredentialTimeout for the test.
+func shortCredentialTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := k8s.CredentialTimeout
+	k8s.CredentialTimeout = d
+	t.Cleanup(func() { k8s.CredentialTimeout = old })
+}
+
+// blockingPlugin is a kube user whose exec plugin appends a line to
+// starts, writes its pid (its process group's) to pidfile and waits for a
+// login that never comes.
+func blockingPlugin(starts, pidfile string) string {
+	script := fmt.Sprintf("echo started >> %s; echo $$ > %s; sleep 120", starts, pidfile)
+	// v1beta1, where interactiveMode may be left unset (IfAvailable).
+	return `{ exec: { apiVersion: client.authentication.k8s.io/v1beta1, command: sh, args: [-c, "` + script + `"] } }`
+}
+
+func TestABlockingCredentialPluginFailsPreflightWithinTheCredentialTimeoutAndIsKilled(t *testing.T) {
+	withoutTTY(t)
+	shortCredentialTimeout(t, 500*time.Millisecond)
+	dir := t.TempDir()
+	starts, pidfile := filepath.Join(dir, "starts"), filepath.Join(dir, "pid")
+	kube := &fakeKube{}
+	kube.serve(t, blockingPlugin(starts, pidfile))
+	root := project(t, map[string]string{"config.yaml": viaConfig(viaService), "flows/a.star": pingFlow})
+
+	begin := time.Now()
+	p := wantProblem(t, preflightFailure(t, root, assay.RunOptions{}), "k8s_credentials", ".assay/config.yaml", 0, 0)
+
+	if took := time.Since(begin); took > 3*time.Second {
+		t.Errorf("pre-flight took %s; the credential timeout is 500ms", took)
+	}
+	for _, want := range []string{"sh", "500ms", "kubectl"} {
+		if !strings.Contains(p.Message+p.Hint, want) {
+			t.Errorf("problem %+v does not mention %q", p, want)
+		}
+	}
+	data, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatalf("the plugin did not write its pid: %v", err)
+	}
+	pgid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for syscall.Kill(-pgid, 0) == nil {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			t.Fatalf("the plugin's process group %d is still alive after the run", pgid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestSurfacesOnOneKubeUserShareOneCredentialPluginRun(t *testing.T) {
+	withoutTTY(t)
+	shortCredentialTimeout(t, 300*time.Millisecond)
+	dir := t.TempDir()
+	starts := filepath.Join(dir, "starts")
+	kube := &fakeKube{}
+	kube.serve(t, blockingPlugin(starts, filepath.Join(dir, "pid")))
+	root := project(t, map[string]string{
+		"config.yaml": `version: 1
+defaults: { environment: local }
+surfaces:
+  a: { type: http }
+  b: { type: http }
+  c: { type: http }
+environments:
+  local:
+    a: ` + viaService + `
+    b: ` + viaService + `
+    c: ` + viaService + `
+`,
+		"flows/a.star": "\"\"\"Pings three.\"\"\"\ndef verify(ctx, a, b, c):\n    ctx.step(\"Ping\")\n    a.get(\"/\")\n    b.get(\"/\")\n    c.get(\"/\")\n",
+	})
+
+	problems := preflightFailure(t, root, assay.RunOptions{})
+
+	n := 0
+	for _, p := range problems {
+		if p.Code == "k8s_credentials" {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Errorf("problems = %+v; want k8s_credentials for each of the three surfaces", problems)
+	}
+	data, _ := os.ReadFile(starts)
+	if got := strings.Count(string(data), "started"); got != 1 {
+		t.Errorf("the plugin started %d times; want once for the one kube user", got)
+	}
 }

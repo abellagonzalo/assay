@@ -11,7 +11,11 @@ environments:
 
 - `target` is `svc/<name>` or `pod/<name>`; `port` is the service's port, or the pod's. A service is resolved to one of its Ready pods, and its port to that pod's target port, as `kubectl port-forward` does. `context` is optional and picks the kubeconfig context; `namespace`, `target` and `port` are required, and all are literal values.
 - `{endpoint}` is required when `via` is set, and allowed only then (`endpoint_placeholder`).
-- The kubeconfig is `KUBECONFIG`, then `~/.kube/config`. Credential plugins run before any flow, with no prompt when stdin is not a TTY: log in first.
+- The kubeconfig is `KUBECONFIG`, then `~/.kube/config`. A user's `exec` credential plugin runs before any flow. The engine runs it itself, as client-go would, but in a process group of its own that is killed when it times out or the run ends:
+  - Without a TTY, it gets no stdin and 10s to answer, and `interactiveMode: Always` fails at once. A plugin that waits for a login fails as `k8s_credentials`: run `kubectl` with the same context in a terminal to log in, then run assay again.
+  - With a TTY, it gets the terminal, unless its `interactiveMode` is `Never`, and 30s, so you can log in.
+  - Its answer is shared by every tunnel on the same kubeconfig user for the whole run, and so is a failure: the plugin runs once. A token runs it again once it has expired or the cluster rejects it. A client certificate holds for the tunnel it opened.
+  - A plugin that is not found fails with its `installHint`, and one that exits non-zero with the last line of its stderr.
 - Pre-flight opens a tunnel only for the surfaces the selected flows use. It checks that the user may get services, list pods, and get and create `pods/portforward` in the namespace, and reports each failure as a `k8s_*` problem. Tunnels close when the run ends.
 - A tunnel that drops, such as when its pod restarts, fails the next call as an `error` of kind `environment` that names the dropped port-forward. It is not reopened.
 - There is no in-cluster fallback: a runner inside the cluster binds the service's address directly, without `via`.
