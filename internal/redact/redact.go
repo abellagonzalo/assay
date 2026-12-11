@@ -9,7 +9,8 @@
 //     data, also JSON escaped inside a string however many times, and the
 //     value of every sensitive header in a `Name: value` line of text, and
 //     the rest of the line after an expectation's differing path that goes
-//     through a sensitive key.
+//     through a sensitive key, also in JSON escaped inside a string, where
+//     the line ends at the escaped newline or quote that ends it.
 //     Under a sensitive key, every value in a list, map, JSON array or JSON
 //     object is masked, however deep;
 //   - the userinfo of every URL, by [REDACTED].
@@ -275,9 +276,25 @@ func (r *Redactor) Keys(s string) string {
 
 // pathLines gives s with the rest of the line masked after every path
 // that goes through a sensitive key, in any text, written as an
-// expectation's differing paths show one, such as `$.items[0].pin: expected "x9z", got "a1b"`: a "$"
-// at the start of s or after whitespace, then segments .key, ["key"],
-// [n] or [?], then ": ".
+// expectation's differing paths show one, such as
+// `$.items[0].pin: expected "x9z", got "a1b"`: a "$", then segments .key,
+// ["key"], [n] or [?], then ": ". The value is replaced by Mask.
+//
+// A path starts where a line of text does, also in JSON escaped inside a
+// string however many times: at the start of s, after whitespace, after a
+// quote of any level (see jsonKeys) or after an escaped newline, CR or
+// tab of any level (\n escaped once, \\n twice, …). Its level is that of
+// what is right before it; at the start of s or after real whitespace it
+// is 0.
+//
+// The value is masked to the end of the path's own line, whichever comes
+// first of a real CR or LF, the end of s, and, when the path is in a
+// string, an escaped newline or CR of its level or a lower one and a quote
+// of its level or a lower one, which ends that string. What ends the line
+// is kept. A path after a quote or an escape is in a string; one after
+// real whitespace is in a string when an odd number of quotes of level 0
+// come before it on its line. An odd quote earlier on that line, in text
+// that holds no JSON, ends the mask too soon.
 func (r *Redactor) pathLines(s string) string {
 	var out strings.Builder
 	i := 0
@@ -287,7 +304,8 @@ func (r *Redactor) pathLines(s string) string {
 			break
 		}
 		j += i
-		if j > 0 && !strings.ContainsRune(" \t\r\n", rune(s[j-1])) {
+		n, inString, ok := pathStart(s, j)
+		if !ok {
 			out.WriteString(s[i : j+1])
 			i = j + 1
 			continue
@@ -300,15 +318,86 @@ func (r *Redactor) pathLines(s string) string {
 		}
 		out.WriteString(s[i:end])
 		out.WriteString(Mask)
-		i = end
-		if nl := strings.IndexAny(s[end:], "\r\n"); nl >= 0 {
-			i += nl
-		} else {
-			i = len(s)
-		}
+		i = lineEnd(s, end, n, inString || quotesBefore(s, j)%2 == 1)
 	}
 	out.WriteString(s[i:])
 	return out.String()
+}
+
+// pathStart says whether a path may start at the "$" at j in s, and gives
+// its level and whether it follows a quote or an escape, and so is in a
+// string.
+func pathStart(s string, j int) (n int, inString, ok bool) {
+	if j == 0 || strings.ContainsRune(" \t\r\n", rune(s[j-1])) {
+		return 0, false, true
+	}
+	run := backslashesBefore(s, j-1)
+	switch s[j-1] {
+	case '"':
+		return level(run), true, true
+	case 'n', 'r', 't':
+		if run > 0 {
+			return escapeLevel(run), true, true
+		}
+	}
+	return 0, false, false
+}
+
+// lineEnd gives where the line of a path of level n ends in s, from i on:
+// see pathLines.
+func lineEnd(s string, i, n int, inString bool) int {
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '\r', '\n':
+			return i
+		case '\\', '"':
+			if !inString {
+				continue
+			}
+			end, lv, ok := quoteAt(s, i)
+			switch {
+			case ok && lv <= n:
+				return i
+			case ok:
+				i = end - 1
+			case end == len(s):
+				return len(s)
+			case s[end] == '\r' || s[end] == '\n':
+				return end
+			case (s[end] == 'n' || s[end] == 'r') && escapeLevel(end-i) <= n:
+				return i
+			default:
+				i = end // the escaped character
+			}
+		}
+	}
+	return len(s)
+}
+
+// escapeLevel gives the level of an escaped character, such as \n, with
+// run backslashes before its letter: one backslash more than a quote of
+// that level has.
+func escapeLevel(run int) int { return level(run - 1) }
+
+// backslashesBefore gives how many backslashes come right before s[i].
+func backslashesBefore(s string, i int) int {
+	run := 0
+	for i-run-1 >= 0 && s[i-run-1] == '\\' {
+		run++
+	}
+	return run
+}
+
+// quotesBefore gives how many quotes of level 0 come before s[j] on its
+// line: since the last real CR or LF.
+func quotesBefore(s string, j int) int {
+	count := 0
+	for i := strings.LastIndexAny(s[:j], "\r\n") + 1; i < j; i++ {
+		if s[i] == '"' && level(backslashesBefore(s, i)) == 0 {
+			count++
+		}
+	}
+	return count
 }
 
 // path parses the path that starts at s[start], a "$", and gives where

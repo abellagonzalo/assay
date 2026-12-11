@@ -1036,6 +1036,41 @@ def verify(ctx, shell):
 	}
 }
 
+func TestADifferingPathInJSONEscapedTextIsMaskedToTheEndOfItsLine(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": secretShellConfig("unused") + "redact: { keys: [pin] }\n",
+		"flows/escaped.star": `"""Logs JSON whose string holds a differing path under a sensitive key."""
+
+def verify(ctx, shell):
+    ctx.step("Log")
+    ctx.log("escaped", "{\"m\": \"$.a: 1\\n$.pin: x9z\", \"k\": 2}")
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	if v := flowVerdict(t, res); v.Verdict != assay.VerdictPass {
+		t.Fatalf("verdict = %q (%s), want pass", v.Verdict, v.Reason)
+	}
+	noLeaks(t, res, "x9z")
+	for _, e := range readEvents(t, res.RunDir) {
+		d, ok := e.Payload.(*evidence.LogData)
+		if !ok || d.Message != "escaped" {
+			continue
+		}
+		text, _ := d.Data.(string)
+		var v map[string]any
+		if err := json.Unmarshal([]byte(text), &v); err != nil {
+			t.Fatalf("logged text %q does not parse as JSON: %v", text, err)
+		}
+		if v["k"] != 2.0 || v["m"] != "$.a: 1\n$.pin: [REDACTED]" {
+			t.Errorf("logged text = %q, want the path's value masked and the rest kept", text)
+		}
+		return
+	}
+	t.Fatal("no log event with the message escaped")
+}
+
 func TestRedactKeysOfACallStayInItsFlow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
