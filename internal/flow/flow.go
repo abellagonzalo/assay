@@ -298,7 +298,8 @@ func (c *checker) checkDocSections(lit *syntax.Literal) {
 
 // Result is how a flow's run ended: its verdict and, unless it passed, the
 // reason and the error kind, plus the findings its cleanups left, which
-// never change the verdict.
+// never change the verdict. The reason and each finding's message are
+// redacted.
 type Result struct {
 	Verdict  evidence.Verdict
 	Reason   string
@@ -337,9 +338,10 @@ func (fl *Flow) Run(ctx context.Context, rec *record.Recorder, runID string, sur
 	cleanupFindings := fl.runCleanups(st)
 	closeFlow()
 	res.Findings = append(st.findings, cleanupFindings...)
-	// The reason can quote a result, and is written after the flow ends,
-	// with the run's Redactor, so the flow's keys mask it here.
-	res.Reason = rec.Redactor.Keys(res.Reason)
+	// The reason can quote a result, a secret or a registered value, and
+	// the caller prints it: it is redacted here, while the Redactor still
+	// holds the flow's keys, as its flow_finished event will hold it.
+	res.Reason = rec.Redactor.String(res.Reason)
 	return res
 }
 

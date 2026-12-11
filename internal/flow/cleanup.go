@@ -107,7 +107,7 @@ func (fl *Flow) runCleanups(st *state) []evidence.FindingData {
 // failed as its cleanup_finished event, seq, records in res.
 func (st *state) recordFinding(d deferred, seq int64, res *evidence.CleanupFinishedData) evidence.FindingData {
 	f := evidence.FindingData{
-		Message:   fmt.Sprintf("cleanup `%s` %s: %s", d.call(), outcomeVerbs[res.Outcome], res.Error),
+		Message:   st.rec.Redactor.String(fmt.Sprintf("cleanup `%s` %s: %s", d.call(), outcomeVerbs[res.Outcome], res.Error)),
 		Defer:     d.seq,
 		Cleanup:   seq,
 		Outcome:   res.Outcome,

@@ -1067,3 +1067,116 @@ def verify(ctx, api):
 	}
 	noLeaks(t, res, "x9z")
 }
+
+// flowFinished gives the payload of flow id's flow_finished event.
+func flowFinished(t *testing.T, runDir, id string) *evidence.FlowFinishedData {
+	t.Helper()
+	for _, e := range readEvents(t, runDir) {
+		if e.Type == evidence.FlowFinished && e.Flow == id {
+			return e.Payload.(*evidence.FlowFinishedData)
+		}
+	}
+	t.Fatalf("no flow_finished for %s", id)
+	return nil
+}
+
+// verdictOf gives the verdict of flow id in res.
+func verdictOf(t *testing.T, res *assay.RunResult, id string) assay.FlowVerdict {
+	t.Helper()
+	for _, f := range res.Flows {
+		if f.ID == id {
+			return f
+		}
+	}
+	t.Fatalf("no flow %q in %+v", id, res.Flows)
+	return assay.FlowVerdict{}
+}
+
+func TestAFlowsReasonIsRedactedInTheRunResultAsInItsEvidence(t *testing.T) {
+	t.Setenv("ASSAY_LEAK_ENV", "env-secret-1234")
+	t.Setenv("ASSAY_LEAK_NAMED", "named-secret-5678")
+	root := project(t, map[string]string{
+		"config.yaml": leakConfig,
+		"flows/registered.star": `"""Fails quoting a registered value."""
+
+def verify(ctx, shell):
+    ctx.step("x")
+    tok = ctx.redact("dyn-token-4711")
+    expect(tok, "tok").to_equal("other")
+`,
+		"flows/secret.star": `"""Fails quoting a named secret."""
+
+def verify(ctx, shell):
+    ctx.step("x")
+    expect(ctx.secret("admin_token"), "tok").to_equal("other")
+`,
+		"flows/call.star": `"""A failed call's reason quotes a secret."""
+
+def verify(ctx, shell):
+    ctx.step("x")
+    shell.run([ctx.secret("admin_token")])
+`,
+	})
+	// leakConfig needs every reference it binds to resolve.
+	writeFile(t, root, "creds/leak", "file-secret-4321\n")
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	for _, f := range res.Flows {
+		if f.Verdict == assay.VerdictPass {
+			t.Errorf("%s passed, want it to fail", f.ID)
+		}
+		for _, s := range []string{"dyn-token-4711", "named-secret-5678", "env-secret-1234"} {
+			if strings.Contains(f.Reason, s) {
+				t.Errorf("%s's reason holds %q: %s", f.ID, s, f.Reason)
+			}
+		}
+		if got := flowFinished(t, res.RunDir, f.ID).Reason; got != f.Reason {
+			t.Errorf("%s's reason is %q, but flow_finished holds %q", f.ID, f.Reason, got)
+		}
+	}
+	for id, label := range map[string]string{"registered": "ctx.redact", "secret": "admin_token", "call": "admin_token"} {
+		if r := verdictOf(t, res, id).Reason; !strings.Contains(r, "[REDACTED:"+label+"]") {
+			t.Errorf("%s's reason does not name %s: %s", id, label, r)
+		}
+	}
+	noLeaks(t, res, "dyn-token-4711", "named-secret-5678", "env-secret-1234")
+}
+
+func TestAFindingsMessageIsRedactedInTheRunResult(t *testing.T) {
+	root := project(t, map[string]string{
+		"config.yaml": `version: 1
+defaults: { environment: local }
+surfaces:
+  shell: { type: terminal }
+environments:
+  local:
+    shell: {}
+`,
+		"flows/leaky.star": `"""Its cleanup fails quoting a registered value."""
+
+def verify(ctx, shell):
+    ctx.step("x")
+    ctx.defer(fail, ctx.redact("dyn-token-4711"))
+`,
+	})
+
+	res := runWith(t, root, assay.RunOptions{})
+
+	if len(res.Findings) != 1 {
+		t.Fatalf("findings = %+v, want one", res.Findings)
+	}
+	if m := res.Findings[0].Message; strings.Contains(m, "dyn-token-4711") || !strings.Contains(m, "[REDACTED:ctx.redact]") {
+		t.Errorf("finding message = %q, want the value masked", m)
+	}
+	for _, e := range readEvents(t, res.RunDir) {
+		if e.Type == evidence.Finding {
+			if got := e.Payload.(*evidence.FindingData).Message; got != res.Findings[0].Message {
+				t.Errorf("finding message is %q, but its event holds %q", res.Findings[0].Message, got)
+			}
+		}
+	}
+	if got := runFinished(t, res.RunDir).Redactions["ctx.redact"]; got < 1 {
+		t.Errorf("redactions[ctx.redact] = %d, want it counted", got)
+	}
+}

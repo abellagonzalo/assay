@@ -412,11 +412,13 @@ type RunResult struct {
 	// Env is the environment the run ran against.
 	Env     string
 	Outcome Outcome
-	// Reason says why an aborted run was cut short.
+	// Reason says why an aborted run was cut short. It is redacted, as
+	// the run_finished event holds it.
 	Reason string
 	Flows  []FlowVerdict
 	// Findings are what the run surfaced for a human to act on, such as
 	// cleanups that failed. They never change a verdict or the exit code.
+	// Their messages are redacted, as their finding events hold them.
 	Findings []Finding
 	// RunDir is the run directory holding the evidence.
 	RunDir string
@@ -426,7 +428,8 @@ type RunResult struct {
 }
 
 // FlowVerdict is one flow's verdict. Reason explains any verdict but pass,
-// and Kind says who can fix an error.
+// and Kind says who can fix an error. Reason is redacted, as the flow's
+// flow_finished event holds it: no secret or registered value is in it.
 type FlowVerdict struct {
 	ID      string
 	Verdict Verdict
@@ -438,7 +441,8 @@ type FlowVerdict struct {
 // verdict: a cleanup of flow Flow that failed or did not run. Defer and
 // Cleanup are the seqs of the defer_registered and cleanup_finished
 // events it cites; Leftovers are the uids the flow minted that appear in
-// the cleanup's arguments, the data it may have left behind.
+// the cleanup's arguments, the data it may have left behind. Message is
+// redacted, as the finding event holds it.
 type Finding struct {
 	Flow      string
 	Message   string
@@ -567,6 +571,9 @@ func (p *Project) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 				res.Findings = append(res.Findings, Finding{Flow: f.ID, Message: fd.Message, Defer: fd.Defer, Cleanup: fd.Cleanup, Leftovers: fd.Leftovers})
 			}
 		}
+		// The caller prints the reason, so it holds what the evidence does;
+		// a reason the flow gave is redacted already, and stays as it is.
+		v.Reason = rec.Redactor.String(v.Reason)
 		rec.Finish(evidence.FlowFinished, flowStart, &evidence.FlowFinishedData{Verdict: v.Verdict, Reason: v.Reason, Kind: v.Kind})
 		rec.Flow = ""
 		rec.Sync()
@@ -585,6 +592,7 @@ const preflightReason = "preflight"
 
 // finish records how the run ended and closes its evidence.
 func (p *Project) finish(rec *record.Recorder, runStart time.Time, res *RunResult) (*RunResult, error) {
+	res.Reason = rec.Redactor.String(res.Reason)
 	rec.Finish(evidence.RunFinished, runStart, &evidence.RunFinishedData{Outcome: res.Outcome, Reason: res.Reason, Redactions: rec.Redactor.Counts()})
 	rec.Sync()
 	if err := rec.Close(); err != nil {
