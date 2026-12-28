@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        # The SQL tests start their own postgres container with Docker; fail
+        # rather than skip them if they can't. The k8s suite needs the k8s
+        # build tag and a cluster, so it stays out of this job (#87).
+        env:
+          ASSAY_TEST_REQUIRE_POSTGRES: "1"
+        run: go test ./...
