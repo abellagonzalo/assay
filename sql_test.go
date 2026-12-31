@@ -23,6 +23,10 @@ import (
 // databases on. Without it, they start a throwaway postgres container.
 const PostgresEnvVar = "ASSAY_TEST_POSTGRES_DSN"
 
+// RequirePostgresEnvVar, when set to any non-empty value, turns a missing
+// Postgres from a skip into a failure, so CI can't lose the SQL tests silently.
+const RequirePostgresEnvVar = "ASSAY_TEST_REQUIRE_POSTGRES"
+
 var pg struct {
 	once      sync.Once
 	dsn       string // the server's admin DSN
@@ -87,6 +91,9 @@ func postgresDB(t *testing.T, seed string) string {
 	t.Helper()
 	pg.once.Do(func() { pg.dsn, pg.err = startPostgres() })
 	if pg.err != nil {
+		if os.Getenv(RequirePostgresEnvVar) != "" {
+			t.Fatalf("no postgres, and %s is set: %v", RequirePostgresEnvVar, pg.err)
+		}
 		t.Skipf("no postgres: %v", pg.err)
 	}
 	ctx := context.Background()

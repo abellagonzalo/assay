@@ -2,7 +2,42 @@
 
 Reproducible multi-surface QA flows: a Go engine (library + standalone CLI) that runs Starlark flows across terminal, HTTP and SQL surfaces. Flows are written by an LLM; runs are reproducible: no LLM at run time, and every variable input is recorded.
 
-Status: design. The v1 spec is being charted on the `wayfinder:map` issue.
+Status: v1 in progress. Runs on Linux and macOS; Windows isn't supported.
+
+## Install
+
+Needs Go 1.27.4 or later:
+
+```sh
+go install github.com/abellagonzalo/assay/cmd/assay@latest
+```
+
+## Quick start
+
+From the top of the repo you want to test:
+
+```sh
+assay init              # scaffold .assay/: config.yaml, CATALOG.md and a starter flow, flows/hello.star
+assay check --env local # check the flows statically against the local environment; touches nothing
+assay run               # run them against defaults.environment (local)
+```
+
+`assay run` prints one line per flow as it goes (on stderr), then the result:
+
+```
+pass    hello (5ms)
+pass    hello
+run 20261228-175131-ychg completed against local: 1 pass, 0 fail, 0 error, 0 skipped (.assay/runs/20261228-175131-ychg)
+```
+
+Each run's directory under `.assay/runs/` holds `events.jsonl` (the evidence), `report.md` and `junit.xml`. `assay report` prints a run's report again, and `assay show e42` prints one cited event.
+
+Bind your own surfaces (terminal, HTTP, SQL) and environments in `.assay/config.yaml`, then add flows under `.assay/flows/`, one Starlark file each. Flows are meant to be written by an LLM: point it at `assay reference` and `.assay/CATALOG.md`, or use the `assay-qa` skill in `skills/`.
+
+## Docs
+
+- `assay --help` lists the commands and their flags.
+- `assay reference` prints the engine reference: the contract for flow authors, the DSL, and each surface type. Its sources are in [`reference/`](reference/).
 
 ## Shared or private project
 
@@ -20,3 +55,7 @@ mv "$(git rev-parse --git-common-dir)/assay" .assay && printf 'config.local.yaml
 ```
 
 Evidence records flow and helper paths relative to the project directory, so runs from before and after a move compare.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
