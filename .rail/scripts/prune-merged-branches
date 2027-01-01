@@ -1,0 +1,23 @@
+#!/bin/sh
+# prune-merged-branches <repo>
+# Deletes the local rail/issue-* branches whose pull request has merged: those
+# whose remote branch is gone, and those whose tip is the head of a merged pull
+# request on GitHub. Other branches are kept. A failed lookup keeps the branch
+# with a warning; the script never fails on one.
+set -eu
+repo=$1
+owner=${repo%%/*}
+git fetch --quiet --prune origin >&2
+git worktree prune >&2
+git for-each-ref --format='%(refname:short) %(objectname) %(upstream:track)' 'refs/heads/rail/issue-*' |
+  while read -r branch tip track; do
+    if [ "$track" != "[gone]" ]; then
+      merged_heads=$(gh api "repos/$repo/pulls?head=$owner:$branch&state=closed&per_page=100" \
+        --jq '.[] | select(.merged_at != null) | .head.sha') || {
+        echo "prune-merged-branches: $branch: cannot look up its pull requests; kept" >&2
+        continue
+      }
+      printf '%s\n' "$merged_heads" | grep -qx "$tip" || continue
+    fi
+    git branch -D "$branch" >&2 || true
+  done

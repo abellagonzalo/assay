@@ -1,0 +1,57 @@
+#!/bin/sh
+# check-limits <session_pct> <weekly_pct>
+# Reads the Claude subscription usage from the undocumented OAuth usage
+# endpoint and prints one JSON object:
+#   {"ok":true|false,"session":<n|null>,"weekly":<n|null>,"reason":"<text>"}
+# ok is false when the 5-hour session window's utilization is at or above
+# <session_pct>, the 7-day window's at or above <weekly_pct>, or either window
+# is locked; reason then says why (e.g. `session limit 92% ≥ 90%`).
+#
+# Fails open: when usage cannot be read (no credentials file, expired token,
+# network or HTTP error, unexpected reply) or the thresholds are not numbers,
+# it warns on stderr and prints {"ok":true,...}, leaving the claude profile's
+# exhausted_patterns as the backstop. The token is never refreshed, so the claude
+# CLI keeps its own login, and it reaches curl on stdin, not in its argv.
+# Always exits 0. The token is read from $CLAUDE_CONFIG_DIR/.credentials.json
+# (default ~/.claude); USAGE_URL overrides the endpoint, for tests.
+set -u
+session_max=${1-} weekly_max=${2-}
+creds=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json
+url=${USAGE_URL:-https://api.anthropic.com/api/oauth/usage}
+
+fail_open() {
+  printf 'check-limits: cannot read usage, going ahead: %s\n' "$1" >&2
+  printf '{"ok":true,"session":null,"weekly":null,"reason":""}\n'
+  exit 0
+}
+
+jq -en --arg s "$session_max" --arg w "$weekly_max" '($s | tonumber) and ($w | tonumber)' >/dev/null 2>&1 ||
+  fail_open "thresholds must be numbers, got '$session_max' '$weekly_max'"
+
+[ -r "$creds" ] || fail_open "no credentials file $creds"
+now_ms=$(($(date +%s) * 1000))
+token=$(jq -r --argjson now "$now_ms" '
+  .claudeAiOauth
+  | if (.accessToken | type) != "string" then error("no access token")
+    elif (.expiresAt | type) == "number" and .expiresAt <= $now then error("access token expired")
+    else .accessToken end' "$creds" 2>&1) || fail_open "$token"
+
+body=$(printf 'Authorization: Bearer %s\n' "$token" |
+  curl -sS -f -m 15 -H @- -H 'anthropic-beta: oauth-2025-04-20' "$url" 2>&1) ||
+  fail_open "$body"
+
+# --slurp, so a reply that is not exactly one JSON value fails before anything
+# is printed.
+result=$(printf '%s' "$body" | jq -sce --argjson smax "$session_max" --argjson wmax "$weekly_max" '
+  def pct: tostring | sub("\\.0+$"; "");
+  def over($name; $win; $max):
+    if $win.locked_reason != null then "\($name) limit locked: \($win.locked_reason | tostring)"
+    elif $win.utilization >= $max then "\($name) limit \($win.utilization | pct)% ≥ \($max | pct)%"
+    else empty end;
+  if length != 1 then error("not one JSON value") else .[0] end
+  | if (.five_hour?.utilization | type) != "number" or (.seven_day?.utilization | type) != "number"
+    then error("no five_hour/seven_day utilization") else . end
+  | ([over("session"; .five_hour; $smax), over("weekly"; .seven_day; $wmax)] | join(", ")) as $reason
+  | {ok: ($reason == ""), session: .five_hour.utilization, weekly: .seven_day.utilization, reason: $reason}' 2>&1) ||
+  fail_open "unexpected reply from $url: $result"
+printf '%s\n' "$result"

@@ -1,0 +1,13 @@
+#!/bin/sh
+# auto-merge <repo> <pr_url>
+# Turns on GitHub auto-merge (squash) for the pull request at <pr_url>: it merges
+# once the branch's required checks pass. When nothing is required (no branch
+# protection on main), gh merges it at once. The repo setting
+# delete_branch_on_merge removes the remote branch; prune-merged-branches removes
+# the local one.
+set -eu
+repo=$1 pr_url=$2
+n=${pr_url##*/}
+case $n in ''|*[!0-9]*) echo "auto-merge: no pull request number in $pr_url" >&2; exit 1 ;; esac
+gh pr merge "$n" --repo "$repo" --auto --squash >&2
+gh api "repos/$repo/pulls/$n" --jq '{merged, auto_merge: (.auto_merge != null)}'

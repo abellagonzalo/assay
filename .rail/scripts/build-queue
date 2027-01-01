@@ -1,0 +1,11 @@
+#!/bin/sh
+# build-queue <repo> <label> <queue_file>
+# Writes the open issues of <repo> carrying <label>, oldest first, as a JSON
+# array of {"number","title"} to <queue_file> (the shape pick-next-issue reads).
+set -eu
+repo=$1 label=$2 queue_file=$3
+mkdir -p "$(dirname "$queue_file")"
+gh api "repos/$repo/issues?state=open&labels=$label&sort=created&direction=asc&per_page=100" \
+  --jq '[.[] | select(.pull_request | not) | {number, title}]' >"$queue_file.tmp"
+mv "$queue_file.tmp" "$queue_file"
+echo "queued $(jq length "$queue_file") issue(s) labelled $label from $repo" >&2

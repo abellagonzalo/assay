@@ -1,0 +1,16 @@
+#!/bin/sh
+# create-worktree <root> <n>
+# Creates a git worktree at <root>/issue-<n> on a fresh branch rail/issue-<n>
+# cut from origin/main, and prints {"path":"<absolute path>"}.
+set -eu
+root=$1 n=$2
+branch="rail/issue-$n"
+mkdir -p "$root"
+path="$(cd "$root" && pwd)/issue-$n"
+git fetch --quiet origin main >&2
+if [ -e "$path" ]; then
+  git worktree remove --force "$path" >&2 || rm -rf "$path"
+fi
+git worktree prune >&2
+git worktree add --quiet -B "$branch" "$path" origin/main >&2
+jq -cn --arg path "$path" '{path: $path}'

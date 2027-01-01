@@ -1,0 +1,25 @@
+#!/bin/sh
+# update-main
+# Fast-forwards the local main branch of this checkout to origin/main, so the
+# next run (and the human) sees what this run merged. With main checked out, it
+# merges --ff-only, but only on a clean tree (untracked files aside); with
+# another branch (or a detached HEAD) checked out, it moves the main ref alone
+# and leaves the working tree untouched. It never merges, rebases or switches
+# branches. Anything it cannot do safely (fetch fails, uncommitted changes,
+# main diverged) is a warning on stderr and leaves main as is: it never fails.
+set -u
+skip() { echo "update-main: $*; main left as is" >&2; exit 0; }
+git fetch --quiet origin main >&2 || skip "cannot fetch origin main"
+before=$(git rev-parse --quiet --verify refs/heads/main || true)
+if [ "$(git symbolic-ref --quiet --short HEAD || true)" = main ]; then
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || skip "main is checked out with uncommitted changes"
+  git merge --quiet --ff-only origin/main >&2 || skip "cannot fast-forward main to origin/main"
+else
+  git fetch --quiet origin main:main >&2 || skip "cannot fast-forward main to origin/main"
+fi
+after=$(git rev-parse refs/heads/main)
+if [ "$before" = "$after" ]; then
+  echo "main already at $(git rev-parse --short "$after")"
+else
+  echo "main fast-forwarded to $(git rev-parse --short "$after")"
+fi

@@ -1,0 +1,15 @@
+#!/bin/sh
+# pick-next-issue <queue_file>
+# Same contract as the spec §11.3 helper: prints {"found":false} for an empty
+# queue, else the first element merged with {"found":true}, and rewrites the
+# file without it. Fails when the file is missing.
+set -eu
+queue_file=$1
+[ -f "$queue_file" ] || { echo "pick-next-issue: $queue_file: no such file" >&2; exit 1; }
+if [ "$(jq length "$queue_file")" -eq 0 ]; then
+  echo '{"found":false}'
+  exit 0
+fi
+jq -c '.[0] + {found: true}' "$queue_file"
+jq -c '.[1:]' "$queue_file" >"$queue_file.tmp"
+mv "$queue_file.tmp" "$queue_file"
