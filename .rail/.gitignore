@@ -1,0 +1,6 @@
+# What rail writes at run time; only the pipeline, scripts and README are tracked.
+runs/
+worktrees/
+queue.json
+results.log
+notifications.log

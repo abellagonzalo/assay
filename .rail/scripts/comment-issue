@@ -1,0 +1,12 @@
+#!/bin/sh
+# comment-issue <repo> <n> <text> [<label>]
+# Comments on issue <n>. With <label>, also swaps the ready-for-agent label for
+# <label>, so the next run does not pick the issue up again.
+set -eu
+repo=$1 n=$2 text=$3 label=${4:-}
+printf '%s\n\n---\n_Posted by rail (issue-worker)_\n' "$text" >"${TMPDIR:-/tmp}/rail-comment.$$"
+gh api "repos/$repo/issues/$n/comments" -F "body=@${TMPDIR:-/tmp}/rail-comment.$$" --jq .html_url
+rm -f "${TMPDIR:-/tmp}/rail-comment.$$"
+if [ -n "$label" ]; then
+  "$(dirname "$0")/relabel-issue" "$repo" "$n" "$label"
+fi

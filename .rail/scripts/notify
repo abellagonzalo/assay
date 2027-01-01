@@ -1,0 +1,10 @@
+#!/bin/sh
+# notify <text...>
+# Appends a timestamped line to $RAIL_NOTIFY_FILE (default .rail/notifications.log)
+# and echoes it.
+set -eu
+file=${RAIL_NOTIFY_FILE:-.rail/notifications.log}
+mkdir -p "$(dirname "$file")"
+line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"
+printf '%s\n' "$line" >>"$file"
+printf '%s\n' "$line"

@@ -1,0 +1,7 @@
+#!/bin/sh
+# remove-worktree <path>
+# Removes the worktree. Its branch is kept (open_pr has pushed it).
+set -eu
+path=$1
+git worktree remove --force "$path" 2>/dev/null || rm -rf "$path"
+git worktree prune

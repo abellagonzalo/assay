@@ -1,0 +1,12 @@
+#!/bin/sh
+# record-result <file> <line>
+# Appends <line>, one issue result, to the run's results file <file>, read
+# back by summarize-results. Never fails: a line that cannot be written is
+# reported on stderr and dropped, so recording an issue result never fails the
+# iteration.
+set -u
+file=$1 line=$2
+if ! { mkdir -p "$(dirname "$file")" && printf '%s\n' "$line" >>"$file"; } 2>/dev/null; then
+  printf 'record-result: cannot append to %s: %s\n' "$file" "$line" >&2
+fi
+exit 0

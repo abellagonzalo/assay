@@ -1,0 +1,20 @@
+#!/bin/sh
+# summarize-results <file> <status> <message> <label>
+# Prints the end-of-run notification: `issue-worker <status>: <parts>`, where
+# <parts> are <message> (if any) then each issue result, one per line of the
+# results file <file>, joined with "; ". A completed run with neither says
+# `no <label> issues`. With no parts at all the line is just
+# `issue-worker <status>`.
+set -eu
+file=$1 status=$2 message=$3 label=$4
+text=$message
+if [ -f "$file" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    text=${text:+$text; }$line
+  done <"$file"
+fi
+if [ -z "$text" ] && [ "$status" = completed ]; then
+  text="no $label issues"
+fi
+printf 'issue-worker %s%s\n' "$status" "${text:+: $text}"
